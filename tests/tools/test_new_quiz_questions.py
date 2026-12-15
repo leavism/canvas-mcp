@@ -853,3 +853,86 @@ async def test_a_key_canvas_changed_is_reported(call, canvas, kind, spoil, field
     canvas.before[("POST", "/items")] = mangle
     result = await call("save_new_quiz_question", question=VALID[kind])
     assert "Could not confirm" in result and field in result
+
+
+# Found by review, 2026-12-15
+
+def dropdown(name, choices, answer, **more):
+    return {"name": name, "kind": "dropdown", "choices": choices, "answer": answer, **more}
+
+
+def blanks(text, *rows, **more):
+    return {"question_type": "fill_in_the_blank", "question_text": text, "points": 1, "blanks": list(rows), **more}
+
+
+@pytest.mark.asyncio
+async def test_shuffle_follows_its_dropdown(call, canvas):  # noqa: F811
+    sizes = ["8", "16", "32"]
+    question_id = await add(call, canvas, blanks("An int has [b] bits", dropdown("b", sizes, "32", shuffle=False)))
+    await call("save_new_quiz_question", question_id=question_id, question=blanks(
+        "A [k] int has [b] bits", dropdown("k", ["primitive", "reference"], "primitive"), dropdown("b", sizes, "32")))
+    detail = await call("get_new_quiz", question_id=question_id)
+    assert [b["shuffle"] for b in shown(detail, "blanks")] == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_word_bank_order_and_shuffle_are_kept(call, canvas):  # noqa: F811
+    bank = blanks("I [a] it", {"name": "a", "kind": "word_bank", "answer": "love"}, word_bank_extras=["hate", "like"])
+    question_id = await add(call, canvas, bank)
+    stored = entry(canvas)
+    stored["interaction_data"]["word_bank_choices"].reverse()
+    stored["properties"]["shuffle_rules"]["blanks"]["children"]["0"] = {"children": {"choices": {"shuffled": True}}}
+    before = copy.deepcopy(stored)
+    assert "Changed: nothing" in await call("save_new_quiz_question", question_id=question_id, question=bank)
+    assert entry(canvas) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spoil", [
+    lambda e: e["scoring_data"]["value"][0].update(scoring_algorithm="PartialScore"),
+    lambda e: e["scoring_data"]["value"][0]["scoring_data"].update(points=0.5),
+    lambda e: e["scoring_data"].update(partial_credit=True),
+])
+async def test_unusual_category_scoring_is_never_overwritten(call, canvas, spoil):  # noqa: F811
+    question_id = await add(call, canvas, CAT)
+    spoil(entry(canvas))
+    assert "can't be changed here" in await call("save_new_quiz_question", question_id=question_id, question=CAT)
+
+
+@pytest.mark.asyncio
+async def test_two_keys_for_one_blank_are_shown_not_edited(call, canvas):  # noqa: F811
+    question_id = await add(call, canvas, blanks("[a]", {"name": "a", "kind": "text", "answers": ["blue"]}))
+    rows = entry(canvas)["scoring_data"]["value"]
+    rows.append({**rows[0], "scoring_data": {"value": ["azure"], "blank_text": "azure"}})
+    detail = await call("get_new_quiz", question_id=question_id)
+    assert "can't edit this question" in detail and "blue" in detail and "azure" in detail
+
+
+@pytest.mark.asyncio
+async def test_wrong_options_that_stay_are_named(call, canvas):  # noqa: F811
+    question_id = await add(call, canvas, CAT)
+    animals = {"question_type": "categorization", "question_text": "Sort these animals", "points": 2, "categories": [
+        {"name": "fish", "items": ["trout"]}, {"name": "dogs", "items": ["shih tzu"]}]}
+    result = await call("save_new_quiz_question", question_id=question_id, question=animals)
+    assert "Kept distractors" in result and '["a < b","null"]' in result
+    result = await call("save_new_quiz_question", question_id=question_id, question={**animals, "distractors": []})
+    assert "Kept" not in result and "Changed: distractors" in result
+
+
+@pytest.mark.asyncio
+async def test_regex_from_other_engines_is_accepted_and_noted_as_untried(call, canvas):  # noqa: F811
+    for pattern in (r"(?<year>\d{4})", r"\p{Lu}\w*", r"(?<=a)b"):
+        result = await call("save_new_quiz_question", allow_duplicate=True, question=blanks(
+            "[a]", {"name": "a", "kind": "text", "answers": [pattern], "match": "regex", "example": "1995"}))
+        assert "✅" in result and "was not tried on its example" in result, result
+
+
+@pytest.mark.parametrize("answer", ["int x;\nx = 5;", "int\u00a0x", "int\u200bx", "a\tb"])
+def test_answers_nobody_can_type_are_refused(answer):
+    with pytest.raises(ValidationError, match="can't type"):
+        ADAPTER.validate_python(blanks("[a]", {"name": "a", "kind": "text", "answers": [answer]}))
+
+
+def test_an_escaped_backtick_counts_too():
+    with pytest.raises(ValidationError, match="backtick"):
+        ADAPTER.validate_python(blanks("&#96;date&#96; runs [a]", {"name": "a", "kind": "text", "answers": ["date"]}))

@@ -40,6 +40,7 @@ from ..core.untrusted_content import (
     FENCE_LEAK_ERROR,
     contains_fence_markers,
     fence_untrusted,
+    fence_untrusted_inline,
 )
 from ..core.validation import numeric_id_error, validate_params
 from ..core.write_confirmation import (
@@ -123,6 +124,22 @@ def _default_note(question: AnyNewQuestion) -> list[str]:
 def _marker_note(question: AnyNewQuestion) -> list[str]:
     names = ", ".join(f"[{n}]" for n in unanswered_markers(question))
     return [f"  Note: {names} in the text is no blank, so students see it as it is."] if names else []
+
+
+def _kept_lines(question: AnyNewQuestion, stored: dict[str, Any]) -> list[str]:
+    """Wrong options that stay because the update left them out; easy to miss when a question is rewritten."""
+    view = item_view(stored)
+    return [
+        f"  Kept {field}: {fence_untrusted_inline(compact_json(view[field]), 'quiz answer')} Pass [] to remove them."
+        for field in ("distractors", "word_bank_extras")
+        if field in type(question).model_fields and getattr(question, field) is None and view.get(field)
+    ]
+
+
+def _regex_note(question: AnyNewQuestion) -> list[str]:
+    if not any(getattr(b, "match", None) == "regex" for b in getattr(question, "blanks", [])):
+        return []
+    return ["  Note: the regex was not tried on its example. Try it in Canvas's Preview."]
 
 
 _PART = {"matching": "pair", "fill_in_the_blank": "blank", "categorization": "item"}
@@ -273,7 +290,8 @@ def register_new_quiz_question_tools(mcp: FastMCP) -> None:
                 lines.append(f"  Removed {removed} {_PART.get(question.question_type, 'answer')}(s) that weren't sent.")
             if not fields and formatting_changes(clean_item(payload), stored):
                 lines.append("  Canvas kept its own HTML. It reads the same but is formatted differently from yours.")
-        lines += _marker_note(question)
+            lines += _kept_lines(question, stored)
+        lines += [*_marker_note(question), *_regex_note(question)]
         if position is not None and after.index(stored) + 1 != position:
             lines.append(f"  ⚠️  You asked for place {position}. Drag the question into place in Canvas.")
         lines += [

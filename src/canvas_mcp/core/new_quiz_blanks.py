@@ -68,6 +68,8 @@ class TextBlank(_Blank):
 
     @model_validator(mode="after")
     def _check(self) -> "TextBlank":
+        if self.match != "regex" and not all(a.isprintable() for a in self.answers):
+            raise ValueError("an answer has a line break, tab or special space, which students can't type")
         if self.match == "exact":
             _no_duplicates(self.answers, "accepted answers")
         elif len(self.answers) > 1:
@@ -81,7 +83,9 @@ class TextBlank(_Blank):
         if self.match == "regex" and self.example is not None:
             # Only read, never run: some patterns take forever on a few letters.
             try:
-                re.compile(self.answers[0])
+                # (?<name>...) and \p{Lu} work in other regex engines, but Python can't read them.
+                known = re.sub(r"\\[pP]\{\^?\w+\}", ".", re.sub(r"\(\?<(?![=!])", "(?P<", self.answers[0]))
+                re.compile(known)
             except (re.error, OverflowError, RecursionError) as error:
                 raise ValueError(f"the regex can't be read: {error}") from None
         return self
@@ -129,7 +133,7 @@ class NewFillInTheBlank(_NewQuestion):
     question_type: Literal["fill_in_the_blank"]
     blanks: Annotated[list[AnyBlank], Field(min_length=1, max_length=30)]
     word_bank_extras: Annotated[list[PlainText], Field(max_length=50)] | None = Field(
-        default=None, description="Wrong words for the word bank")
+        default=None, description="Wrong words for the word bank. On update, kept when left out; [] removes them")
     reuse_words: bool | None = Field(default=None, description="Let a word bank word be used more than once")
 
     @model_validator(mode="after")
@@ -145,7 +149,7 @@ class NewFillInTheBlank(_NewQuestion):
                 problem = "doesn't appear in" if name not in in_text else "appears more than once in"
                 raise ValueError(f"[{name}] {problem} question_text; every blank needs its own [name] there")
         shown = [b.example or b.answers[0] if isinstance(b, TextBlank) else b.answer for b in self.blanks]
-        if "`" in self.question_text or any("`" in text for text in shown):
+        if "`" in unescape_html(self.question_text) or any("`" in text for text in shown):
             raise ValueError("Canvas uses backticks to mark blanks, so use <code> in question_text, and no backtick in an answer")
         words = [b.answer for b in self.blanks if isinstance(b, WordBankBlank)]
         if not words and (self.word_bank_extras or self.reuse_words is not None):
@@ -165,7 +169,7 @@ class NewCategorization(_NewQuestion):
     question_type: Literal["categorization"]
     categories: Annotated[list[NewCategory], Field(min_length=1, max_length=10)]
     distractors: Annotated[list[PlainText], Field(max_length=30)] | None = Field(
-        default=None, description="Items that belong in no category")
+        default=None, description="Items that belong in no category. On update, kept when left out; [] removes them")
 
     @model_validator(mode="after")
     def _check(self) -> "NewCategorization":
@@ -239,6 +243,11 @@ def _text_blank(scoring: dict[str, Any], algorithm: Any) -> dict[str, Any] | Non
     return None
 
 
+def _shuffle_rules(entry: dict[str, Any]) -> dict[str, Any]:
+    """Per blank, by its number in the text: whether its options are shuffled."""
+    return _dict(_dict(_dict(_dict(entry.get("properties")).get("shuffle_rules")).get("blanks")).get("children"))
+
+
 def stored_blanks(entry: dict[str, Any]) -> dict[str, Any] | None:
     """``blanks``, ``word_bank_extras`` and ``reuse_words`` of a stored question, as a
     caller would send them, or None when it uses something these tools don't cover."""
@@ -250,7 +259,9 @@ def stored_blanks(entry: dict[str, Any]) -> dict[str, Any] | None:
     blanks = {str(b.get("id")): b for b in _rows(data.get("blanks"))}
     scores = {str(s.get("id")): s for s in _rows(_dict(entry.get("scoring_data")).get("value"))}
     bank = {str(w.get("id")): str(w.get("item_body") or "") for w in _rows(data.get("word_bank_choices"))}
-    rules = _dict(_dict(_dict(_dict(entry.get("properties")).get("shuffle_rules")).get("blanks")).get("children"))
+    if len(scores) != len(_rows(_dict(entry.get("scoring_data")).get("value"))):
+        return None  # two keys for one blank
+    rules = _shuffle_rules(entry)
     found, used = [], []
     for n, (name, blank_id) in enumerate(zip(names, ids, strict=True)):
         blank, score = blanks[blank_id], scores.get(blank_id, {})
@@ -294,6 +305,11 @@ def stored_categories(entry: dict[str, Any]) -> dict[str, Any] | None:
     items = {str(k): _dict(v).get("item_body") for k, v in _dict(data.get("distractors")).items()}
     rows = {str(r.get("id")): r for r in _rows(scoring.get("value"))}
     order = [str(i) for i in _listed(data.get("category_order"))]
+    # How Canvas stores partial credit isn't documented, so anything unusual here may be it.
+    if set(scoring) != {"value", "score_method"} or len(rows) != len(_rows(scoring.get("value"))) or any(
+        r.get("scoring_algorithm") != "AllOrNothing" or set(_dict(r.get("scoring_data"))) != {"value"} for r in rows.values()
+    ):
+        return None
     if scoring.get("score_method") != "all_or_nothing" or not names or set(rows) != set(names) or sorted(order) != sorted(names):
         return None
     placed: list[str] = []
@@ -405,12 +421,16 @@ def blank_parts(question: NewFillInTheBlank, old: dict[str, Any]) -> tuple[Parts
             rows.append({"id": blank_id, "answer_type": "dropdown", "choices": [
                 {"id": choice_ids.get(c), "position": p, "item_body": c} for p, c in enumerate(blank.choices, start=1)]})
             scoring = {"value": choice_ids.get(blank.answer)}
-            before = had["blanks"][n] if n < len(had["blanks"]) else {}
+            # The same dropdown may have moved; another one in its place starts fresh.
+            same = [b for b in had["blanks"] if sorted(b.get("choices", [])) == sorted(blank.choices)]
+            before = same[0] if same else had["blanks"][n] if len(had["blanks"]) == len(blanks) else {}
             shuffle = blank.shuffle if blank.shuffle is not None else before.get("shuffle", True)
             children = {"choices": {"shuffled": shuffle}}
         else:
             text, algorithm = blank.answer, "TextEquivalence"
             rows.append({"id": blank_id, "answer_type": "wordbank", "choices": None})
+            if _dict(old_rows.get(blank_id)).get("answer_type") == "wordbank":
+                children = _dict(_shuffle_rules(old).get(str(n))).get("children")
             scoring = {"value": blank.answer, "choice_id": bank_ids.get(blank.answer)}
         texts.append(text)
         rules[str(n)] = {"children": children}
@@ -424,6 +444,9 @@ def blank_parts(question: NewFillInTheBlank, old: dict[str, Any]) -> tuple[Parts
         return "".join([*out, question.question_text[cursor:]])
 
     bank = sorted([*words, *extras], key=lambda w: (w.casefold(), w))  # the order must not give the answers away
+    stored_bank = [str(w.get("item_body") or "") for w in _rows(old_data.get("word_bank_choices"))]
+    if sorted(stored_bank) == sorted(bank):
+        bank = stored_bank
     return {
         "item_body": body(lambda n: f'<span id="blank_{ids[n]}"></span>'),
         "interaction_data": {
