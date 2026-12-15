@@ -25,6 +25,7 @@ from ..core.write_confirmation import (
     redeem_confirmation,
 )
 from ..core.write_failure import may_have_written, write_failure
+from .student_quizzes import _is_new_quiz
 
 _DELETE_MODULE_GUARD = ConfirmationGuard(nothing_done="Nothing was deleted.")
 _DELETE_MODULE_ITEM_GUARD = ConfirmationGuard(nothing_done="Nothing was deleted.")
@@ -82,6 +83,11 @@ def _publish_plan(
         return None, []
     if hidden:
         lines += [f"Unpublishing module {module_id} also hides {len(hidden)} item(s) from students:", *_item_lines(hidden)]
+        if any(i.get("type") in ("Assignment", "ExternalTool") for i in hidden):
+            lines.append(
+                "  If one of these is a New Quiz: Canvas can't show attempts in progress, so check the quiz's Moderate page "
+                "first."
+            )
     if kept:
         lines += [
             f"{len(kept)} item(s) stay published, because Canvas won't unpublish them (usually because students "
@@ -111,6 +117,25 @@ def _publish_result(
     if not published:
         lines.append("    Canvas keeps an item published when, for example, students have submitted to it.")
     return "\n".join(lines) + "\n"
+
+
+async def _new_quiz_refusal(course_id: str | int, module_id: str | int, item_id: str | int) -> str | None:
+    """Why this item's published state must not change here: it is a New Quiz, or that can't be checked."""
+    unchecked = "❌ Could not check what this module item is, so nothing was written. Retry."
+    item = await make_canvas_request("get", f"/courses/{course_id}/modules/{module_id}/items/{item_id}")
+    if not isinstance(item, dict) or "error" in item:
+        return unchecked
+    if item.get("type") != "Assignment" or not item.get("content_id"):
+        return None
+    assignment = await make_canvas_request("get", f"/courses/{course_id}/assignments/{item['content_id']}")
+    if not isinstance(assignment, dict) or "error" in assignment:
+        return unchecked
+    if not _is_new_quiz(assignment):
+        return None
+    return (
+        f"❌ This item is New Quiz {item['content_id']}. Publish or unpublish it with update_new_quiz, which checks it "
+        "first. Nothing was written."
+    )
 
 
 def _unclear_write(what: str, response: Any) -> str | None:
@@ -790,7 +815,7 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
             new_tab: Open external links in new tab
             completion_requirement_type: New completion type, or empty string to remove
             completion_requirement_min_score: Minimum score (for min_score type)
-            published: Whether the item is published
+            published: Whether the item is published. For a New Quiz use update_new_quiz
             move_to_module_id: Move item to a different module
         """
         if id_error := numeric_id_error(item_id=item_id, module_id=module_id):
@@ -847,6 +872,9 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
 
         if not item_params:
             return "No changes specified. Please provide at least one field to update."
+
+        if published is not None and (refusal := await _new_quiz_refusal(course_id, module_id, item_id)):
+            return refusal
 
         response = await make_canvas_request(
             "put",

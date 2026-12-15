@@ -69,6 +69,7 @@ class FakeService:
         self.ignores_group_on_create = False
         self.before: dict[tuple[str, str], Any] = {}
         self.page_size = 100
+        self.module_items: dict[str, dict[str, Any]] = {}
 
     # -- records --------------------------------------------------------------
 
@@ -169,9 +170,10 @@ class FakeService:
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path, method = request.url.path, request.method
-        body = json.loads(request.content) if request.content else None
+        is_json = request.headers.get("content-type", "").startswith("application/json")
+        body = json.loads(request.content) if request.content and is_json else None
         self.requests.append((method, path, copy.deepcopy(body)))
-        for (m, suffix), hook in self.before.items():
+        for (m, suffix), hook in list(self.before.items()):
             if method == m and path.endswith(suffix):
                 result = hook(request) if callable(hook) else hook
                 if result is not None:
@@ -183,6 +185,12 @@ class FakeService:
             return reply(200, self.enabled)
         if match := re.fullmatch(r"/assignments/(\d+)", rest):
             return self.assignment(method, match.group(1), body)
+        if rest == "/modules/5":
+            return reply(200, {"id": 5, "name": "Week 5", "published": True})
+        if rest == "/modules/5/items":
+            return reply(200, list(self.module_items.values()))
+        if match := re.fullmatch(r"/modules/5/items/(\d+)", rest):
+            return reply(200, self.module_items[match.group(1)])
         return reply(404, {"errors": [{"message": f"no route {path}"}]})
 
     def assignment(self, method: str, quiz_id: str, body: Any) -> httpx.Response:
@@ -293,7 +301,8 @@ def call(canvas, monkeypatch):
     from canvas_mcp.core import cache
     from canvas_mcp.core import client as client_module
     from canvas_mcp.core import config as config_module
-    from canvas_mcp.tools import assignments, new_quiz_questions, new_quizzes
+    from canvas_mcp.core.tool_results import install_tool_result_contract
+    from canvas_mcp.tools import assignments, modules, new_quiz_questions, new_quizzes
 
     monkeypatch.setenv("CANVAS_API_URL", "https://canvas.example/api/v1")
     monkeypatch.setenv("CANVAS_API_TOKEN", "synthetic")
@@ -306,6 +315,8 @@ def call(canvas, monkeypatch):
                   new_quiz_questions._DELETE_NEW_QUESTION_GUARD):
         guard.reset()
     mcp = FastMCP("test")
+    install_tool_result_contract(mcp)
+    modules.register_educator_module_tools(mcp)
     new_quizzes.register_educator_new_quiz_tools(mcp)
     new_quiz_questions.register_new_quiz_question_tools(mcp)
     assignments.register_educator_assignment_tools(mcp)
@@ -313,7 +324,7 @@ def call(canvas, monkeypatch):
     async def run(name: str, **arguments: Any) -> str:
         if name.endswith("_assignment") or name.startswith("delete_assignment"):
             arguments.setdefault("assignment_id", QUIZ)
-        elif name != "create_new_quiz":
+        elif name not in ("create_new_quiz", "update_module_item", "update_module"):
             arguments.setdefault("quiz_id", QUIZ)
         async with httpx.AsyncClient(transport=httpx.MockTransport(canvas.handle)) as http:
             with patch.object(client_module, "_get_http_client", return_value=http):
@@ -837,3 +848,273 @@ async def test_update_assignment_writes_nothing_when_the_type_is_unknown(call, c
 async def test_delete_assignment_refuses_a_new_quiz(call, canvas):
     result = await call("delete_assignment_with_confirmation")
     assert "use delete_new_quiz" in result and "PREVIEW" not in result
+
+
+# ---------------------------------------------------------------------------
+# Found by review, 2026-12-15
+# ---------------------------------------------------------------------------
+
+BOLD = "<p><strong>Read chapter 5.</strong></p>"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [
+    lambda _r: reply(403, {"errors": [{"message": "no"}]}), lambda _r: reply(504, {}),
+])
+async def test_failed_formatting_only_change_is_not_a_success(call, canvas, answer):
+    canvas.before[("PATCH", f"/quizzes/{QUIZ}")] = answer
+    result = await call("update_new_quiz", instructions=BOLD)
+    assert "✅" not in result and canvas.quizzes[QUIZ]["instructions"] == "<p>Read chapter 5.</p>"
+
+
+@pytest.mark.asyncio
+async def test_formatting_canvas_did_not_take_is_noted(call, canvas):
+    canvas.before[("PATCH", f"/quizzes/{QUIZ}")] = lambda _r: reply(200, canvas.quizzes[QUIZ])
+    assert "kept its own HTML" in await call("update_new_quiz", instructions=BOLD)
+
+
+@pytest.mark.asyncio
+async def test_formatting_saved_with_an_error_is_reported(call, canvas):
+    def partly(_request):
+        canvas.quizzes[QUIZ]["instructions"] = BOLD
+        return reply(400, {"errors": []})
+
+    canvas.before[("PATCH", f"/quizzes/{QUIZ}")] = partly
+    result = await call("update_new_quiz", instructions=BOLD, time_limit=10)
+    assert "Saved: instructions (formatting" in result and "Not stored as sent: time_limit" in result
+
+
+@pytest.mark.asyncio
+async def test_failed_update_that_cannot_be_read_back_says_so(call, canvas):
+    def partly(_request):
+        canvas.quizzes[QUIZ]["title"] = "Renamed"
+        canvas.before[("GET", f"/quizzes/{QUIZ}")] = reply(502, {})
+        return reply(400, {"errors": []})
+
+    canvas.before[("PATCH", f"/quizzes/{QUIZ}")] = partly
+    assert "part of the change may have been saved" in await call("update_new_quiz", title="Renamed", time_limit=10)
+
+
+@pytest.mark.asyncio
+async def test_create_always_asks_for_unpublished(call, canvas):
+    await call("create_new_quiz", title="Midterm", points_possible=5)
+    assert canvas.writes()[0][2]["quiz"]["published"] is False
+
+
+@pytest.mark.asyncio
+async def test_published_create_is_unpublished_even_if_it_cannot_be_read_back(call, canvas):
+    canvas.creates_published = True
+    canvas.before[("GET", "/assignments/9002")] = reply(500, {})
+    result = await call("create_new_quiz", title="Midterm", points_possible=5)
+    assert canvas.quizzes["9002"]["published"] is False
+    assert "created it published" in result and "Nothing was written" not in result
+
+
+@pytest.mark.asyncio
+async def test_locked_questions_stop_a_delete_and_warn_before_unpublishing(call, canvas):
+    canvas.add_item(status="immutable", entry={"interaction_type_slug": "essay", "item_body": "x"})
+    result = await call("delete_new_quiz")
+    assert "locked 1 question" in result and "PREVIEW" not in result
+    canvas.quizzes[QUIZ]["published"] = True
+    canvas.sync(QUIZ)
+    assert "locked 1 question" in await call("update_new_quiz", published=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry_type", ["Stimulus", "BankEntry"])
+async def test_tokens_survive_image_links_that_change_on_every_read(call, canvas, entry_type):
+    reads = []
+
+    def items(_request):
+        reads.append(1)
+        html = f'<img src="https://x.s3.amazonaws.com/1?X-Amz-Expires={len(reads)}" data-old-link="/courses/1/files/2">'
+        return reply(200, [{"id": "1", "position": 1, "entry_type": entry_type, "entry": {"body": html, "entry": {"item_body": html}}}])
+
+    canvas.before[("GET", "/items")] = items
+    token = token_from(await call("update_new_quiz", published=True))
+    assert "✅" in await call("update_new_quiz", published=True, confirmation_token=token)
+
+
+@pytest.mark.asyncio
+async def test_delete_does_not_claim_a_backup_it_did_not_show(call, canvas, monkeypatch):
+    from canvas_mcp.tools import new_quizzes
+
+    monkeypatch.setattr(new_quizzes, "MAX_BACKUP_CHARS", 10)
+    preview = await call("delete_new_quiz")
+    assert "too big to show a backup" in preview
+    result = await call("delete_new_quiz", confirmation_token=token_from(preview))
+    assert "✅" in result and "backup is in the preview" not in result
+
+
+@pytest.mark.asyncio
+async def test_delete_says_when_the_assignment_could_not_be_checked(call, canvas):
+    token = token_from(await call("delete_new_quiz"))
+
+    def delete(_request):
+        canvas.before[("GET", f"/assignments/{QUIZ}")] = reply(500, {})
+
+    canvas.before[("DELETE", f"/quizzes/{QUIZ}")] = delete
+    assert "could not be checked" in await call("delete_new_quiz", confirmation_token=token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["question", "setting", "token"])
+async def test_delete_needs_the_token_of_this_exact_quiz(call, canvas, change):
+    token = token_from(await call("delete_new_quiz"))
+    if change == "question":
+        canvas.add_item(entry={"interaction_type_slug": "essay", "item_body": "new"})
+    elif change == "setting":
+        quiz_settings(canvas)["shuffle_answers"] = True
+    else:
+        token = "1.made.up.token"
+    result = await call("delete_new_quiz", confirmation_token=token)
+    assert "does not match" in result or "malformed" in result
+    assert canvas.writes() == [] and QUIZ in canvas.quizzes
+
+
+@pytest.mark.asyncio
+async def test_publish_token_is_void_after_a_settings_change(call, canvas):
+    token = token_from(await call("update_new_quiz", published=True))
+    quiz_settings(canvas)["shuffle_answers"] = True
+    assert "does not match" in await call("update_new_quiz", published=True, confirmation_token=token)
+    assert canvas.writes() == []
+
+
+@pytest.mark.asyncio
+async def test_missing_settings_are_not_shown_as_defaults(call, canvas):
+    sha = re.search(r"settings_sha256: (\w+)", await call("get_new_quiz")).group(1)
+    stored = canvas.quizzes[QUIZ]["quiz_settings"]
+    canvas.quizzes[QUIZ]["quiz_settings"] = None
+    for result in (await call("get_new_quiz"), await call("update_new_quiz", published=True), await call("delete_new_quiz")):
+        assert "doesn't return this quiz's other settings" in result and "Time limit: none" not in result
+    assert sha not in await call("get_new_quiz")
+
+    def defaults(_request):
+        canvas.quizzes[QUIZ]["quiz_settings"] = stored
+
+    canvas.before[("PATCH", f"/quizzes/{QUIZ}")] = defaults
+    assert "Changed without being asked to" in await call("update_new_quiz", title="Renamed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shown", [None, "", "****"])
+async def test_access_code_canvas_does_not_return_is_not_verified(call, canvas, shown):
+    def hide(request):
+        canvas.apply(canvas.quizzes[QUIZ], json.loads(request.content)["quiz"])
+        quiz_settings(canvas)["student_access_code"] = shown
+        return reply(200, canvas.quizzes[QUIZ])
+
+    canvas.before[("PATCH", f"/quizzes/{QUIZ}")] = hide
+    result = await call("update_new_quiz", access_code=SECRET)
+    assert "✅" not in result and "Canvas didn't return it" in result
+
+
+@pytest.mark.asyncio
+async def test_release_dates_lost_with_a_hidden_part_are_named(call, canvas):
+    quiz_settings(canvas)["result_view_settings"] = {
+        "result_view_restricted": True, "display_items": True, "display_item_response": True,
+        "display_item_response_correctness": True, "show_item_response_correctness_at": "2027-03-01T08:00:00Z",
+        "display_item_correct_answer": True}
+    result = await call("update_new_quiz", student_results={"correctness": "never"})
+    assert "Removed with correctness" in result and "2027-03-01T00:00:00-08:00" in result
+
+
+@pytest.mark.asyncio
+async def test_correctness_waits_for_the_last_attempt_along_with_responses(call, canvas):
+    results = {"responses": "after_last_attempt"}
+    text = await call("create_new_quiz", title="A", points_possible=5, allowed_attempts=3, student_results=results)
+    stored = quiz_settings(canvas, "9002")["result_view_settings"]
+    assert stored["display_item_response_correctness_qualifier"] == "after_last_attempt"
+    assert "which were right (after last attempt)" in text
+    await call("create_new_quiz", title="B", points_possible=5, student_results={**results, "correctness": "always"})
+    stored = quiz_settings(canvas, "9003")["result_view_settings"]
+    assert stored["display_item_response_correctness_qualifier"] == "always"
+
+
+@pytest.mark.asyncio
+async def test_partial_results_on_a_quiz_without_stored_ones(call, canvas):
+    assert "are now shown to students" in await call("update_new_quiz", student_results={"points_awarded": False})
+    assert "student_results is empty" in await call("update_new_quiz", student_results={})
+
+
+@pytest.mark.asyncio
+async def test_old_waiting_time_does_not_come_back_with_attempts(call, canvas):
+    quiz_settings(canvas)["multiple_attempts"] = {
+        "multiple_attempts_enabled": False, "cooling_period": True, "cooling_period_seconds": 86400}
+    assert "✅" in await call("update_new_quiz", allowed_attempts=3)
+    assert quiz_settings(canvas)["multiple_attempts"]["cooling_period"] is False
+
+
+@pytest.mark.asyncio
+async def test_dates_that_differ_on_the_assignment_are_shown(call, canvas):
+    canvas.quizzes[QUIZ]["lock_at"] = canvas.assignments[QUIZ]["lock_at"] = "2027-02-02T07:59:59Z"
+    assert "assignment says" not in await call("get_new_quiz")
+    canvas.assignments[QUIZ]["lock_at"] = "2027-02-09T07:59:59.000Z"
+    assert "assignment says Until: 2027-02-08T23:59:59-08:00" in await call("get_new_quiz")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("record", ["quiz", "assignment", "unpublishable"])
+async def test_either_record_is_enough_to_refuse_a_change(call, canvas, record):
+    if record == "unpublishable":
+        canvas.assignments[QUIZ]["unpublishable"] = False
+    else:
+        (canvas.quizzes if record == "quiz" else canvas.assignments)[QUIZ]["published"] = True
+    result = await call("update_new_quiz", title="X")
+    assert ("already submitted" if record == "unpublishable" else "This quiz is published") in result
+    assert canvas.writes() == []
+
+
+@pytest.mark.asyncio
+async def test_update_that_published_the_quiz_is_not_a_success(call, canvas):
+    def publish(_request):
+        canvas.quizzes[QUIZ]["published"] = True
+        canvas.sync(QUIZ)
+
+    canvas.before[("PATCH", f"/quizzes/{QUIZ}")] = publish
+    result = await call("update_new_quiz", title="Renamed")
+    assert "now published" in result and "✅" not in result
+
+
+@pytest.mark.asyncio
+async def test_access_code_never_leaks_through_hashes_errors_or_bad_calls(call, canvas):
+    quiz_settings(canvas).update(require_student_access_code=True, student_access_code="1234")
+    first = re.search(r"settings_sha256: (\w+)", await call("get_new_quiz")).group(1)
+    quiz_settings(canvas)["student_access_code"] = "5678"
+    assert first in await call("get_new_quiz")
+
+    quiz_settings(canvas)["student_access_code"] = "Don't-tell"
+    canvas.before[("PATCH", f"/quizzes/{QUIZ}")] = reply(422, {"errors": {"x": ["\"Don't-tell\" is bad"]}})
+    result = await call("update_new_quiz", time_limit=5)
+    assert "is bad" in result and "tell" not in result.split("is bad")[0]
+    canvas.before[("POST", "/quizzes")] = reply(422, {"errors": {"x": [f"{SECRET} is bad"]}})
+    result = await call("create_new_quiz", title="A", points_possible=5, access_code=SECRET)
+    assert "is bad" in result and SECRET not in result
+    for arguments in ({"title": "A", "access_code": SECRET}, {"title": "A", "points_possible": "x", "access_code": SECRET}):
+        result = await call("create_new_quiz", **arguments)
+        assert "points_possible" in result and SECRET not in result
+
+
+@pytest.mark.asyncio
+async def test_module_items_do_not_publish_or_hide_a_new_quiz_unchecked(call, canvas):
+    canvas.module_items = {
+        "1": {"id": 1, "type": "Assignment", "content_id": int(QUIZ), "title": "Quiz", "published": True},
+        "2": {"id": 2, "type": "Page", "title": "Notes", "published": True}}
+    for published in (True, False):
+        result = await call("update_module_item", module_id=5, item_id=1, published=published)
+        assert "update_new_quiz" in result
+    canvas.before[("GET", f"/assignments/{QUIZ}")] = reply(500, {})
+    assert "Could not check" in await call("update_module_item", module_id=5, item_id=1, published=True)
+    assert canvas.writes() == []
+    assert "✅" in await call("update_module_item", module_id=5, item_id=2, published=False)
+    assert "✅" in await call("update_module_item", module_id=5, item_id=1, title="Renamed")
+    assert "Moderate page" in await call("update_module", module_id=5, published=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    {"find": "chapter 5", "replace": "chapter 6"}, {"description": "<p>x</p>", "expect_updated_at": "2026-12-01T00:00:00Z"},
+])
+async def test_guarded_description_edit_of_a_new_quiz_says_students_do_not_see_it(call, canvas, change):
+    canvas.assignments[QUIZ].update(description="<p>Read chapter 5.</p>", updated_at="2026-12-01T00:00:00Z")
+    assert "change them with update_new_quiz" in await call("update_assignment", **change)

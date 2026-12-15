@@ -4281,7 +4281,7 @@
           "name": "published",
           "type": "boolean",
           "required": false,
-          "description": "Whether the item is published"
+          "description": "Whether the item is published. For a New Quiz use update_new_quiz"
         },
         {
           "name": "move_to_module_id",

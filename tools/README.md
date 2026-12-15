@@ -2564,7 +2564,7 @@ Update an existing module item.
 - `new_tab` (optional): Open in new tab
 - `completion_requirement_type` (optional): New completion type, or empty to remove
 - `completion_requirement_min_score` (optional): New min score
-- `published` (optional): Published status
+- `published` (optional): Published status. Refused for a New Quiz: use `update_new_quiz`
 - `move_to_module_id` (optional): Move item to different module
 
 **Example:**

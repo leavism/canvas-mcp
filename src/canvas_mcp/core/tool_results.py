@@ -7,8 +7,10 @@ from typing import Any, get_type_hints
 
 import mcp.types as mt
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError, ValidationError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
+from pydantic import ValidationError as PydanticValidationError
 
 _INSTALL_ATTR = "_canvas_tool_result_contract_installed"
 
@@ -56,14 +58,25 @@ def _result_is_error(result: ToolResult) -> bool:
 
 
 class CanvasToolResultMiddleware(Middleware):
-    """Map established Canvas failure payloads to MCP isError."""
+    """Map established Canvas failure payloads to MCP isError, and keep arguments out of argument errors."""
 
     async def on_call_tool(
         self,
         context: MiddlewareContext[mt.CallToolRequestParams],
         call_next: CallNext[mt.CallToolRequestParams, ToolResult],
     ) -> ToolResult:
-        result = await call_next(context)
+        try:
+            result = await call_next(context)
+        except ValidationError as error:
+            cause = error.__cause__
+            if not isinstance(cause, PydanticValidationError):
+                raise
+            # Pydantic's own text repeats the arguments, a quiz's access code included.
+            problems = [
+                f"{'.'.join(map(str, e['loc'])) or 'arguments'}: {e['msg']}"
+                for e in cause.errors(include_input=False, include_url=False, include_context=False)
+            ]
+            raise ToolError("Invalid arguments. " + "; ".join(problems)) from None
         if not result.is_error and _result_is_error(result):
             result.is_error = True
         return result

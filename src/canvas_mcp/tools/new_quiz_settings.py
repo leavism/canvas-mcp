@@ -125,6 +125,10 @@ def _merge_results(
     assert isinstance(given, StudentResults)
     asked = given.model_dump(exclude_none=True)
     merged = {**(current or _ALL_SHOWN), **asked}
+    if "after_last" in str(asked.get("responses")) and "correctness" not in asked and merged["correctness"] == "always":
+        # Canvas has a separate setting for this one. Left at "always" it could
+        # show the right answers while a student still has attempts left.
+        merged["correctness"] = "after_last_attempt"
     for part, needed in _NEEDS:
         if merged[needed] in _HIDDEN and merged[part] not in _HIDDEN:
             if part in asked:
@@ -178,6 +182,7 @@ def settings_view(quiz: dict[str, Any]) -> dict[str, Any]:
         "cant_go_back": one_at_a_time and raw.get("allow_backtracking") is False,
         "calculator": raw.get("calculator_type") or "none",
         "access_code": access_code_label(quiz),
+        "settings returned by Canvas": bool(raw),
         "student_results": results_view(_dict(raw.get("result_view_settings"))),
         # Set only in Canvas. Compared so an update can't change them unnoticed.
         "waiting time between attempts":
@@ -238,6 +243,8 @@ def input_error(given: Settings, *, creating: bool) -> str | None:
             return error
     if given.instructions and (problem := html_problem(given.instructions) or link_problem(given.instructions)):
         return f"❌ instructions {problem} Nothing was written."
+    if isinstance(given.student_results, StudentResults) and not given.student_results.model_dump(exclude_none=True):
+        return "❌ student_results is empty: pass the parts to change, or \"all\". Nothing was written."
     if given.points_possible is not None and not 0 < given.points_possible <= 100_000:
         return "❌ points_possible must be greater than 0: Canvas gives everyone 0 otherwise. Nothing was written."
     if given.time_limit is not None and not 0 <= given.time_limit <= MAX_TIME_LIMIT_MINUTES:
@@ -302,8 +309,11 @@ def plan_settings(given: Settings, quiz: dict[str, Any] | None) -> tuple[dict[st
             expected |= {"allowed_attempts": 1, "scoring_policy": None, "waiting time between attempts": None}
         else:
             old = _dict(raw.get("multiple_attempts"))
+            # A waiting time from before attempts were turned off must not come back.
+            stale = old.get("cooling_period") and not old.get("multiple_attempts_enabled")
+            leftover = {"cooling_period": False, "cooling_period_seconds": None} if stale else {}
             sent["multiple_attempts"] = {
-                "cooling_period": False, **old, "multiple_attempts_enabled": True, "attempt_limit": attempts != -1,
+                "cooling_period": False, **old, **leftover, "multiple_attempts_enabled": True, "attempt_limit": attempts != -1,
                 "max_attempts": attempts if attempts != -1 else None, "score_to_keep": policy.removeprefix("keep_"),
             }
             expected |= {"allowed_attempts": attempts, "scoring_policy": policy}
@@ -340,14 +350,23 @@ def plan_settings(given: Settings, quiz: dict[str, Any] | None) -> tuple[dict[st
     return payload, expected, None
 
 
-def code_differs(given: Settings, quiz: dict[str, Any], *, if_hidden: bool) -> bool:
-    """Whether Canvas holds another access code than the one sent; ``if_hidden`` when it doesn't show the code."""
+def code_problem(given: Settings, quiz: dict[str, Any]) -> list[str]:
+    """Names the access code when it can't be confirmed that Canvas stored the one sent."""
     if not given.access_code:
-        return False
+        return []
     stored = _dict(quiz.get("quiz_settings")).get("student_access_code")
     if not isinstance(stored, str) or not stored.strip("*•"):
-        return if_hidden
-    return stored != given.access_code
+        return ["access_code (Canvas didn't return it; check it in Canvas)"]
+    return [] if stored == given.access_code else ["access_code"]
+
+
+def lost_dates(before: dict[str, Any] | None, after: dict[str, Any] | None) -> list[str]:
+    """Release dates that went away with a hidden part; these tools can't set them again."""
+    return [
+        f"  ⚠️  Removed with {part}: {name} {format_date(before[name])}. These tools can't set it again, so set it in "
+        "Canvas before you show this part."
+        for part, names in _RESULT_DATES.items() for name in names if before and name in before and name not in (after or {})
+    ]
 
 
 def setting_text(name: str, value: Any) -> str:

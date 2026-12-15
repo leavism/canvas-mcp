@@ -52,6 +52,7 @@ from .new_quizzes import (
     points_text,
     settings_sha256,
     stem_preview,
+    stimulus_note,
     write_refusal,
 )
 
@@ -166,11 +167,11 @@ def register_new_quiz_question_tools(mcp: FastMCP) -> None:
             if question_type(current) != question.question_type:
                 return (
                     f"❌ This is a {question_type(current)} question, and its type can't be changed. Nothing was written. "
-                    "Delete it and add a new one."
+                    + ("\n".join(["", *stimulus_note(current)]) or "Delete it and add a new one.")
                 )
         payload, error = to_item(question, current)
         if error:
-            return error
+            return "\n".join([error, *stimulus_note(current or {})])
         wanted = item_view(clean_item(payload))
         places = len(items) + (0 if current else 1)
         if position is not None:
@@ -228,6 +229,8 @@ def register_new_quiz_question_tools(mcp: FastMCP) -> None:
             if position is not None and after.index(stored) != items.index(current):
                 fields.append("position")
             lines.append(f"  Changed: {', '.join(fields) or 'nothing (already as requested)'}")
+            if not fields and formatting_changes(clean_item(payload), stored):
+                lines.append("  Canvas kept its own HTML. It reads the same but is formatted differently from yours.")
         if position is not None and after.index(stored) + 1 != position:
             lines.append(f"  ⚠️  You asked for place {position}. Drag the question into place in Canvas.")
         lines += [
@@ -279,6 +282,7 @@ def register_new_quiz_question_tools(mcp: FastMCP) -> None:
             preview = "\n".join([
                 f"Would delete this question from New Quiz {opened.title} in {opened.course}",
                 *_summary(item, items, opened.quiz),
+                *stimulus_note(item),
                 "  ⚠️  Permanent: Canvas can't restore a deleted question. Its backup:",
                 fence_untrusted(compact_json(item_backup(item)), "question backup"),
             ])

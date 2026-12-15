@@ -44,6 +44,11 @@ _NEW_QUIZ_OWN_FIELDS = (
     "allowed_extensions",
 )
 
+_NEW_QUIZ_DESCRIPTION_NOTE = (
+    "  ⚠️  This is a New Quiz. Students see its instructions, which are separate from this description: change them with "
+    "update_new_quiz."
+)
+
 
 class _SubmissionTextParser(HTMLParser):
     """Discard markup and active content without exposing HTML attributes."""
@@ -1185,10 +1190,13 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
         if guard.active:
             assignment_path = f"/courses/{course_id}/assignments/{assignment_id}"
 
+            fetched: list[Any] = []
+
             async def fetch_assignment() -> Any:
-                return await make_canvas_request(
+                fetched.append(await make_canvas_request(
                     "get", f"/courses/{course_id}/assignments/{assignment_id}"
-                )
+                ))
+                return fetched[-1]
 
             async def write_assignment(body: str | None) -> Any:
                 if body is not None:
@@ -1203,7 +1211,7 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
                 )
 
             guarded_display = await get_course_code(course_id) or course_identifier
-            return await run_guarded_write(
+            guarded_result = await run_guarded_write(
                 guard,
                 what="assignment",
                 body_field="description",
@@ -1214,6 +1222,9 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
                 requested=dict(assignment_data),
                 facts={"Course": guarded_display, "Assignment ID": assignment_id},
             )
+            if "description" in assignment_data and fetched and isinstance(fetched[0], dict) and _is_new_quiz(fetched[0]):
+                guarded_result += f"\n{_NEW_QUIZ_DESCRIPTION_NOTE}"
+            return guarded_result
 
         # Make the API request
         response = await make_canvas_request(
@@ -1262,10 +1273,7 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
             result += f"  URL: {html_url}\n"
 
         if "description" in assignment_data and _is_new_quiz(response):
-            result += (
-                "  ⚠️  This is a New Quiz. Students see its instructions, which are separate from this description: change "
-                "them with update_new_quiz.\n"
-            )
+            result += f"{_NEW_QUIZ_DESCRIPTION_NOTE}\n"
 
         return result
 

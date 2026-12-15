@@ -28,7 +28,7 @@ from decimal import Decimal, InvalidOperation
 from html import escape
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, StringConstraints, model_validator
 
 from .html import iter_html_tags, unescape_html
 from .quiz_question_schema import (
@@ -37,7 +37,6 @@ from .quiz_question_schema import (
     _THEME_START,
     HTML_FIELDS,
     Feedback,
-    Number,
     Text,
     _no_duplicates,
     _Strict,
@@ -46,9 +45,12 @@ from .quiz_question_schema import (
     strings,
     visible,
 )
+from .untrusted_content import fence_untrusted_inline
 
 OptionId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
-PlainText = Annotated[str, Field(min_length=1, max_length=2_000)]
+PlainText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_000)]
+# Exact, unlike a float: 9223372036854775807 would be saved as ...776000.
+Number = Annotated[Decimal, Field(allow_inf_nan=False, max_digits=28)]
 Calculator = Literal["none", "basic", "scientific"]
 
 
@@ -82,7 +84,7 @@ class NewMatchPair(_Strict):
 class NewExactNumber(_Strict):
     kind: Literal["exact"]
     value: Number
-    margin: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 0
+    margin: Annotated[Number, Field(ge=0)] = Decimal(0)
     margin_type: Literal["absolute", "percent"] = "absolute"
 
 
@@ -168,6 +170,9 @@ class NewMatching(_NewQuestion):
         _no_duplicates(self.distractors or [], "distractors")
         if set(self.distractors or []) & {p.right for p in self.pairs}:
             raise ValueError("a distractor cannot equal a correct right side")
+        options = {*(self.distractors or []), *(p.right for p in self.pairs)}
+        if len({" ".join(o.split()) for o in options}) < len(options):
+            raise ValueError("two options on the right side differ only by spaces")
         return self
 
 
@@ -256,11 +261,22 @@ def _dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _clean_strings(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _clean_strings(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clean_strings(v) for v in value]
+    return clean_html(value) if isinstance(value, str) else value
+
+
 def clean_item(item: dict[str, Any]) -> dict[str, Any]:
     """A quiz item from Canvas in one spelling, with its HTML as the author wrote it."""
     cleaned: dict[str, Any] = _snake(copy.deepcopy(item))
     entry = _dict(cleaned.get("entry"))
     if cleaned.get("entry_type") != "Item":
+        # Stimuli and item bank rows are only shown, so their exact shape doesn't
+        # matter here; their links must not change on every read.
+        cleaned["entry"] = _clean_strings(cleaned.get("entry"))
         return cleaned
     if entry.get("item_body"):
         entry["item_body"] = clean_html(entry["item_body"])
@@ -272,6 +288,12 @@ def clean_item(item: dict[str, Any]) -> dict[str, Any]:
             if isinstance(choice.get("item_body"), str):
                 choice["item_body"] = clean_html(choice["item_body"])
     return cleaned
+
+
+def shown_id(value: Any) -> str:
+    """An ID from inside a question. Whoever wrote the question made it up, so odd ones are fenced."""
+    text = str(value)
+    return text if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", text) else fence_untrusted_inline(" ".join(text.split()), "answer ID")
 
 
 def stored_choices(entry: dict[str, Any]) -> list[dict[str, Any]]:
@@ -309,9 +331,9 @@ def edit_refusal(item: dict[str, Any]) -> str | None:
     return None
 
 
-def _number(value: float) -> str:
+def _number(value: Decimal) -> str:
     """A number as Canvas wants it: a plain decimal string, never ``1e-07`` or ``5.0``."""
-    return format(Decimal(repr(value + 0.0)).normalize(), "f")
+    return format((value + 0).normalize(), "f")
 
 
 def _precise(answer: NewPreciseNumber) -> str:
@@ -341,6 +363,10 @@ def _numeric_key(answer: dict[str, Any]) -> tuple[Any, ...]:
     if kind == "preciseResponse":
         return (kind, _as_number(answer.get("value")), _as_number(answer.get("precision")), answer.get("precision_type"))
     return (kind, _as_number(answer.get("value")))
+
+
+def _listed(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
 
 
 def _rows(value: Any) -> list[dict[str, Any]]:
@@ -399,6 +425,7 @@ def item_view(item: dict[str, Any]) -> dict[str, Any]:
         view["answers"] = sorted(
             ((str(q.get("id")), q.get("item_body"), rights.get(str(q.get("id")))) for q in _rows(data.get("questions"))),
             key=str)
+        view["order of pairs"] = [str(q.get("id")) for q in _rows(data.get("questions"))]
         view["distractors"] = sorted(stored_distractors(entry))
     elif slug == "ordering":
         bodies = {str(c.get("id")): visible(c.get("item_body")) for c in stored_choices(entry)}
@@ -441,13 +468,32 @@ def formatting_changes(new: dict[str, Any], old: dict[str, Any]) -> list[str]:
 # Building what Canvas should store
 # ---------------------------------------------------------------------------
 
+# A tag that our tokenizer and a browser can only read the same way. Browsers
+# treat just these five characters as space, end a closing tag at its first ">"
+# and take everything inside an iframe as text; a tag that relies on any other
+# reading could hide an event handler.
+_SPACE = r"[ \t\n\r\f]"
+_PLAIN_TAG = re.compile(
+    rf"""</[a-z][a-z0-9-]*{_SPACE}*>|<[a-z][a-z0-9-]*"""
+    rf"""(?:{_SPACE}+[a-z_][a-z0-9_:.-]*(?:{_SPACE}*={_SPACE}*(?:"[^"]*"|'[^']*'|[^ \t\n\r\f"'=<>`]+))?)*{_SPACE}*/?>""",
+    re.IGNORECASE | re.ASCII,
+)
+
+
 def link_problem(html: str) -> str | None:
     """Why a link or attribute in this HTML must not be saved, or None.
 
     The quiz service stores answer HTML as sent, so unlike page or question
     text nothing else removes a script there before students open it.
     """
+    in_iframe = False
     for tag in iter_html_tags(html):
+        if not _PLAIN_TAG.fullmatch(html, tag.start, tag.end):
+            return f"contains <{tag.name}> written in a way browsers may read differently. Write the tag plainly."
+        if in_iframe and tag.name != "iframe":
+            return "contains a tag inside an <iframe>, which browsers never show. Remove it."
+        if tag.name == "iframe":
+            in_iframe = not tag.closing
         for name, attribute in tag.attributes.items():
             if name.startswith("on") or name == "srcdoc":
                 return f"contains the script attribute {name}. Remove it."
@@ -484,7 +530,10 @@ def _new_id() -> str:
 def _option_html(option: _Option) -> str:
     if option.html:
         return option.html
-    return "<p>" + escape(option.text or "", quote=False).replace("\n", "<br>") + "</p>"
+    # HTML shows a run of spaces as one, which would make "[   42]" and "[ 42]"
+    # the same answer and flatten indented code.
+    text = re.sub(r"(?m)^ | (?= )", "&nbsp;", escape((option.text or "").expandtabs(4), quote=False))
+    return f"<p>{text}</p>".replace("\n", "<br>")
 
 
 def _match_ids(
@@ -555,8 +604,8 @@ def _choice_parts(
         if answer.feedback is None and answer_id in kept:
             if answer_id in guessed:
                 return {}, (
-                    f"❌ A reworded answer may be the stored answer {answer_id}, which has its own feedback. Pass that "
-                    "answer's id, or its feedback. Nothing was written."
+                    f"❌ A reworded answer may be the stored answer {shown_id(answer_id)}, which has its own feedback. "
+                    "Pass that answer's id, or its feedback. Nothing was written."
                 )
             feedback[answer_id] = kept[answer_id]
         elif answer.feedback or answer_id in kept:
@@ -641,8 +690,10 @@ def _ordering_parts(question: NewOrdering, old: dict[str, Any], creating: bool) 
     )
     if error:
         return {}, error
-    while creating and ids == sorted(ids):  # the choices are sent sorted by ID; that must not be the answer
-        ids = [_new_id() for _ in ids]
+    if ids == sorted(ids) and ids != [str(i) for i in _listed(_dict(old.get("scoring_data")).get("value"))]:
+        # The choices are sent sorted by ID, and that must not be the answer. IDs
+        # mean nothing before a student answers, so another one is as good.
+        ids = [*ids[1:], ids[0]]
     by_id = {str(c.get("id")): c for c in stored}
     choices = {i: {**by_id.get(i, {}), "id": i, "item_body": body} for i, body in zip(ids, bodies, strict=True)}
     properties = _dict(old.get("properties"))
@@ -705,13 +756,16 @@ def _essay_parts(question: NewEssay, old: dict[str, Any]) -> tuple[Parts, str | 
         **_dict(old.get("interaction_data")), "word_limit_enabled": bool(high),
     }
     properties = copy.deepcopy(_dict(old.get("properties")))
+    added = bool(high) and word_limits(old) is None
     if high:
-        data |= {"word_count": True, "word_limit_min": str(low), "word_limit_max": str(high)}
+        data |= {"word_limit_min": str(low), "word_limit_max": str(high)}
+    if added:
+        data["word_count"] = True
     # Canvas keeps its own copy of these settings here; stale ones would disagree.
     for key, value in (("word_limit", bool(high)), ("word_limit_min", low), ("word_limit_max", high)):
         if key in properties:
             properties[key] = value
-    if high and "show_word_count" in properties:
+    if added and "show_word_count" in properties:
         properties["show_word_count"] = True
     notes = question.grading_notes
     if notes is None:

@@ -25,7 +25,9 @@ def rejection_reason(error: str, secrets: tuple[str | None, ...] = ()) -> str | 
         return None
     reason = match.group(1)
     for secret in filter(None, secrets):
-        for form in {secret, repr(secret)[1:-1], json.dumps(secret)[1:-1]}:
+        # The reply is shown as str(dict), which may escape quotes and backslashes.
+        escaped = secret.replace("\\", "\\\\").replace("'", "\\'")
+        for form in sorted({secret, repr(secret)[1:-1], json.dumps(secret)[1:-1], escaped}, key=len, reverse=True):
             reason = reason.replace(form, "[access code]")
     return fence_untrusted_inline(" ".join(reason.split())[:300], "Canvas error")
 

@@ -136,7 +136,7 @@ Course management, grading, and analytics. Requires instructor/TA role.
 | `get_student_submission` | One student’s current submitted text and visible text comments; requires `manage_grades`, preserves anonymization redaction, and caps output |
 | `get_assignment_analytics` | Performance statistics |
 | `create_assignment` | Create new assignment with due date, submission types, peer reviews |
-| `update_assignment` | Update existing assignment (name, due date, points, published, etc.). On a New Quiz only name, dates and group; use `update_new_quiz` for the rest. Optional guards: `expect_updated_at`, `find`/`replace` on the description, `require` (see Guarded edits) |
+| `update_assignment` | Update existing assignment (name, due date, points, published, etc.). On a New Quiz only name, dates and group; use `update_new_quiz` for the rest, publishing included. Optional guards: `expect_updated_at`, `find`/`replace` on the description, `require` (see Guarded edits) |
 | `delete_assignment_with_confirmation` | Delete an assignment (two-step: preview, then confirm with the token) |
 | `list_quiz_questions` | A Classic quiz's questions: IDs, types, points, short preview (fenced). No submissions or answers by students |
 | `get_quiz_question` | One Classic quiz question in full with answers and which are correct (fenced), plus `question_sha256` |
