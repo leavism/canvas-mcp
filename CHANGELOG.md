@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Classic Quizzes authoring tools (educator), on the leavism fork.** `list_quiz_questions` and `get_quiz_question` read a quiz's questions and answers; `create_quiz` (always unpublished, refuses duplicate titles), `update_quiz` (settings and publish/unpublish) and `delete_quiz_with_confirmation` (two-step) write. Graded-to-ungraded type changes and result-visibility changes after submissions need a preview and token. Every write is read back before it is reported as done. The access code is never shown back, and no tool reads submissions or student answers.
+
 ## [1.19.0]
 
 ### Changed

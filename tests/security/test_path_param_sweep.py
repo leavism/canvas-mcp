@@ -33,6 +33,7 @@ _RUBRIC = ('{"c1": {"description": "Q", "points": 1, '
            '"ratings": [{"description": "ok", "points": 1}]}}')
 EXTRA_ARGS: dict[str, dict[str, Any]] = {
     "update_assignment": {"name": "x"},
+    "update_quiz": {"title": "x"},
     "bulk_grade_submissions": {"grades": {"5": {"grade": "1"}}},
     "update_discussion_topic": {"title": "x"},
     "update_module": {"name": "x"},

@@ -1015,6 +1015,43 @@ Delete an assignment. **Permanent, and it takes every submission and grade with 
 
 ---
 
+### Classic Quiz Authoring
+
+Educator tools for Canvas **Classic Quizzes** (`tools/quizzes.py`). New Quizzes are not covered. None of these tools read quiz submissions or student answers. The access code is never shown back: results only say whether one is set.
+
+Canvas gives students a copy of a quiz that it builds when the quiz is published. Settings changed here apply at once. Question edits on an already-published quiz don't reach students until the quiz is saved in Canvas; the tools say so when Canvas reports unsaved changes.
+
+#### `list_quiz_questions`
+List a Classic quiz's questions: ID, position, type, points, group and a short text preview. Read-only; needs edit rights on the quiz.
+
+**Parameters:** `course_identifier`, `quiz_id`
+
+#### `get_quiz_question`
+One question in full: fenced question text, answers with which are correct, and feedback. Prints `question_sha256` for drift checks. Read-only.
+
+**Parameters:** `course_identifier`, `quiz_id`, `question_id`
+
+#### `create_quiz`
+Create a Classic quiz. **Always unpublished**; publish it with `update_quiz`. Not idempotent, so it refuses a title the course already has unless `allow_duplicate_title=True`. The result is verified by reading the quiz back.
+
+**Parameters:** `course_identifier`, `title`, and optional `description` (HTML), `quiz_type` (`assignment` default, `practice_quiz`, `graded_survey`, `survey`), `assignment_group_id`, `time_limit` (1-1440 minutes), `shuffle_answers`, `hide_results` (`never`, `always`, `until_after_last_attempt`), `show_correct_answers`, `allowed_attempts` (-1 or 1-100), `scoring_policy` (`keep_highest`, `keep_latest`), `one_question_at_a_time`, `cant_go_back`, `due_at`, `unlock_at`, `lock_at` (ISO 8601), `access_code`, `allow_duplicate_title`.
+
+**Example:** "Create a practice quiz called Week 5 Review with a 20 minute limit"
+
+#### `update_quiz`
+Change a Classic quiz's settings, or publish/unpublish it. Only the fields you pass change. `time_limit=0` removes the limit, an empty date clears it, and an empty `access_code` removes the code. Students are not notified (`notify_of_update` is always false). Optional `expect_updated_at` refuses the edit if the quiz changed since you read it. Verified by reading the quiz back.
+
+Two cases are two-step (preview, then `confirmation_token`): changing a graded quiz to `practice_quiz` or `survey` (Canvas deletes its assignment and every submission and grade in it), and changing `hide_results` or `show_correct_answers` once students may have submitted. Unpublishing a quiz students have submitted is refused, as Canvas refuses it.
+
+**Example:** "Publish Quiz 3" · "Move the Week 5 quiz due date to Friday 11:59pm"
+
+#### `delete_quiz_with_confirmation`
+Delete a Classic quiz. Two-step: preview first, then confirm with the token. Canvas soft-deletes the quiz and its linked assignment; restore it from `/courses/<id>/undelete` in Canvas. The preview shows question count, published state, whether students have submitted and the linked assignment. Optional `require_title_match`.
+
+**Parameters:** `course_identifier`, `quiz_id`, `require_title_match` (optional), `confirmation_token` (optional)
+
+---
+
 ### Content Migration
 
 #### `create_content_migration`

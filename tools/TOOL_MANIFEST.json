@@ -303,6 +303,350 @@
       "notes": "Never cut; declares anthropic/maxResultSizeChars=500000 so Claude Code delivers the whole result."
     },
     {
+      "name": "list_quiz_questions",
+      "category": "educator",
+      "description": "List a Classic quiz's questions: IDs, types, points, positions and a short text preview (educator; read-only)",
+      "parameters": [
+        {
+          "name": "course_identifier",
+          "type": "string | integer",
+          "required": true,
+          "description": "Course code or Canvas ID"
+        },
+        {
+          "name": "quiz_id",
+          "type": "string | integer",
+          "required": true,
+          "description": "Classic quiz ID (from list_quizzes)"
+        }
+      ],
+      "returns": "Quiz summary (status, question count, points, whether question edits are unsaved) and one line per question; author text is fenced as untrusted",
+      "examples": [
+        "What questions are in Quiz 3?"
+      ]
+    },
+    {
+      "name": "get_quiz_question",
+      "category": "educator",
+      "description": "Get one Classic quiz question in full: text, answers, which are correct, and feedback (educator; read-only)",
+      "parameters": [
+        {
+          "name": "course_identifier",
+          "type": "string | integer",
+          "required": true,
+          "description": "Course code or Canvas ID"
+        },
+        {
+          "name": "quiz_id",
+          "type": "string | integer",
+          "required": true,
+          "description": "Classic quiz ID"
+        },
+        {
+          "name": "question_id",
+          "type": "string | integer",
+          "required": true,
+          "description": "Question ID (from list_quiz_questions)"
+        }
+      ],
+      "returns": "Question type, points, position, fenced question text and answers with correct/incorrect weights, plus question_sha256 for drift checks",
+      "examples": [
+        "Show me question 2 of the midterm with its answers"
+      ]
+    },
+    {
+      "name": "create_quiz",
+      "category": "educator",
+      "description": "Create a Classic quiz, always unpublished; refuses a duplicate title unless allow_duplicate_title=True",
+      "parameters": [
+        {
+          "name": "course_identifier",
+          "type": "string | integer",
+          "required": true,
+          "description": "Course code or Canvas ID"
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "required": true,
+          "description": "Quiz title (1-255 characters)"
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "required": false,
+          "description": "Instructions shown to students (HTML)"
+        },
+        {
+          "name": "quiz_type",
+          "type": "string",
+          "required": false,
+          "description": "assignment (graded, default), practice_quiz, graded_survey or survey"
+        },
+        {
+          "name": "assignment_group_id",
+          "type": "string | integer",
+          "required": false,
+          "description": "Assignment group for a graded quiz"
+        },
+        {
+          "name": "time_limit",
+          "type": "integer",
+          "required": false,
+          "description": "Minutes, 1-1440; leave out for no limit"
+        },
+        {
+          "name": "shuffle_answers",
+          "type": "boolean",
+          "required": false,
+          "description": "Shuffle answer order for each student"
+        },
+        {
+          "name": "hide_results",
+          "type": "string",
+          "required": false,
+          "description": "never, always, or until_after_last_attempt"
+        },
+        {
+          "name": "show_correct_answers",
+          "type": "boolean",
+          "required": false,
+          "description": "Let students see correct answers after submitting"
+        },
+        {
+          "name": "allowed_attempts",
+          "type": "integer",
+          "required": false,
+          "description": "-1 for unlimited, or 1-100 (Canvas default 1)"
+        },
+        {
+          "name": "scoring_policy",
+          "type": "string",
+          "required": false,
+          "description": "keep_highest or keep_latest, when more than one attempt"
+        },
+        {
+          "name": "one_question_at_a_time",
+          "type": "boolean",
+          "required": false,
+          "description": "Show one question per page"
+        },
+        {
+          "name": "cant_go_back",
+          "type": "boolean",
+          "required": false,
+          "description": "Lock questions after answering (needs one_question_at_a_time)"
+        },
+        {
+          "name": "due_at",
+          "type": "string",
+          "required": false,
+          "description": "Due date, ISO 8601"
+        },
+        {
+          "name": "unlock_at",
+          "type": "string",
+          "required": false,
+          "description": "Available-from date, ISO 8601"
+        },
+        {
+          "name": "lock_at",
+          "type": "string",
+          "required": false,
+          "description": "Available-until date, ISO 8601"
+        },
+        {
+          "name": "access_code",
+          "type": "string",
+          "required": false,
+          "description": "Code students must type to start the quiz"
+        },
+        {
+          "name": "allow_duplicate_title",
+          "type": "boolean",
+          "required": false,
+          "description": "Create even if a quiz with this title exists"
+        }
+      ],
+      "returns": "The new quiz's ID, type, status (unpublished), points and URL, verified by reading it back; the access code is reported only as set/not set",
+      "examples": [
+        "Create a practice quiz called Week 5 Review with a 20 minute limit"
+      ]
+    },
+    {
+      "name": "update_quiz",
+      "category": "educator",
+      "description": "Change a Classic quiz's settings, or publish/unpublish it. Two-step (preview, then token) for graded-to-ungraded type changes and for result-visibility changes after students have submitted",
+      "parameters": [
+        {
+          "name": "course_identifier",
+          "type": "string | integer",
+          "required": true,
+          "description": "Course code or Canvas ID"
+        },
+        {
+          "name": "quiz_id",
+          "type": "string | integer",
+          "required": true,
+          "description": "Classic quiz ID"
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "required": false,
+          "description": "New title"
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "required": false,
+          "description": "New instructions (HTML); replaces the whole description"
+        },
+        {
+          "name": "quiz_type",
+          "type": "string",
+          "required": false,
+          "description": "assignment, practice_quiz, graded_survey or survey"
+        },
+        {
+          "name": "assignment_group_id",
+          "type": "string | integer",
+          "required": false,
+          "description": "Assignment group (graded quizzes)"
+        },
+        {
+          "name": "time_limit",
+          "type": "integer",
+          "required": false,
+          "description": "Minutes, 1-1440; 0 removes the limit"
+        },
+        {
+          "name": "shuffle_answers",
+          "type": "boolean",
+          "required": false,
+          "description": "Shuffle answer order"
+        },
+        {
+          "name": "hide_results",
+          "type": "string",
+          "required": false,
+          "description": "never, always, or until_after_last_attempt"
+        },
+        {
+          "name": "show_correct_answers",
+          "type": "boolean",
+          "required": false,
+          "description": "Let students see correct answers after submitting"
+        },
+        {
+          "name": "allowed_attempts",
+          "type": "integer",
+          "required": false,
+          "description": "-1 for unlimited, or 1-100"
+        },
+        {
+          "name": "scoring_policy",
+          "type": "string",
+          "required": false,
+          "description": "keep_highest or keep_latest"
+        },
+        {
+          "name": "one_question_at_a_time",
+          "type": "boolean",
+          "required": false,
+          "description": "Show one question per page"
+        },
+        {
+          "name": "cant_go_back",
+          "type": "boolean",
+          "required": false,
+          "description": "Lock questions after answering"
+        },
+        {
+          "name": "due_at",
+          "type": "string",
+          "required": false,
+          "description": "Due date, ISO 8601; empty string clears it"
+        },
+        {
+          "name": "unlock_at",
+          "type": "string",
+          "required": false,
+          "description": "Available-from date, ISO 8601; empty string clears it"
+        },
+        {
+          "name": "lock_at",
+          "type": "string",
+          "required": false,
+          "description": "Available-until date, ISO 8601; empty string clears it"
+        },
+        {
+          "name": "access_code",
+          "type": "string",
+          "required": false,
+          "description": "New access code; empty string removes it"
+        },
+        {
+          "name": "published",
+          "type": "boolean",
+          "required": false,
+          "description": "True to publish, False to unpublish"
+        },
+        {
+          "name": "expect_updated_at",
+          "type": "string",
+          "required": false,
+          "description": "The quiz's updated_at when you read it; refuse if it changed"
+        },
+        {
+          "name": "confirmation_token",
+          "type": "string",
+          "required": false,
+          "description": "Token from the preview, when one was required"
+        }
+      ],
+      "returns": "Changed fields and the quiz's state, verified by reading it back; warns when question edits still need Save in Canvas. Never echoes the access code",
+      "examples": [
+        "Publish Quiz 3",
+        "Move the Week 5 quiz due date to Friday 11:59pm"
+      ]
+    },
+    {
+      "name": "delete_quiz_with_confirmation",
+      "category": "educator",
+      "description": "Delete a Classic quiz (soft delete, restorable from the course's undelete page). Two-step: preview first, then confirm with the token",
+      "parameters": [
+        {
+          "name": "course_identifier",
+          "type": "string | integer",
+          "required": true,
+          "description": "Course code or Canvas ID"
+        },
+        {
+          "name": "quiz_id",
+          "type": "string | integer",
+          "required": true,
+          "description": "Classic quiz ID"
+        },
+        {
+          "name": "require_title_match",
+          "type": "string",
+          "required": false,
+          "description": "Only delete if the quiz title is exactly this"
+        },
+        {
+          "name": "confirmation_token",
+          "type": "string",
+          "required": false,
+          "description": "Token from the preview call; omit to preview"
+        }
+      ],
+      "returns": "Preview with question count, published state, submissions and linked assignment, then confirmation that Canvas no longer returns the quiz",
+      "examples": [
+        "Delete the draft quiz I made by mistake"
+      ]
+    },
+    {
       "name": "list_assignments",
       "category": "educator",
       "description": "List all assignments for a course",

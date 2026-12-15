@@ -67,6 +67,7 @@ DESTRUCTIVE = {
     "update_module_item",
     "update_page_settings",
     "update_discussion_topic",
+    "update_quiz",
     # Replaces a file (on_duplicate="overwrite") or a local CSV.
     "upload_course_file",
     "create_student_anonymization_map",
@@ -90,6 +91,7 @@ DESTRUCTIVE = {
     "delete_assignment_with_confirmation",
     "delete_announcements_by_criteria",
     "bulk_delete_announcements",
+    "delete_quiz_with_confirmation",
     # Student calendar/planner: replaces a note's text Canvas keeps no history
     # of, or removes the caller's own note/event.
     "update_planner_note",
@@ -109,6 +111,7 @@ ADDITIVE = {
     "create_assignment",
     "create_discussion_topic",
     "create_module",
+    "create_quiz",
     "create_rubric_from_csv",
     "post_discussion_entry",
     "reply_to_discussion_entry",
@@ -151,6 +154,7 @@ NOT_IDEMPOTENT = {
     "create_discussion_topic",
     "create_module",
     "create_page",
+    "create_quiz",
     "create_rubric",
     "create_rubric_from_csv",
     "post_discussion_entry",
@@ -272,7 +276,8 @@ async def test_repeatable_tools_declare_idempotency_honestly():
                  "delete_announcements_by_criteria", "delete_assignment_with_confirmation",
                  "extract_peer_review_dataset", "update_planner_note",
                  "delete_planner_note", "delete_personal_calendar_event",
-                 "mark_planner_item_complete"):
+                 "mark_planner_item_complete", "update_quiz",
+                 "delete_quiz_with_confirmation"):
         assert tools[name].annotations.idempotent_hint is True, (
             f"{name} converges on the same end state when repeated"
         )

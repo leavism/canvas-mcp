@@ -138,6 +138,11 @@ Course management, grading, and analytics. Requires instructor/TA role.
 | `create_assignment` | Create new assignment with due date, submission types, peer reviews |
 | `update_assignment` | Update existing assignment (name, due date, points, published, etc.). Optional guards: `expect_updated_at`, `find`/`replace` on the description, `require` (see Guarded edits) |
 | `delete_assignment_with_confirmation` | Delete an assignment (two-step: preview, then confirm with the token) |
+| `list_quiz_questions` | A Classic quiz's questions: IDs, types, points, short preview (fenced). No submissions or answers by students |
+| `get_quiz_question` | One Classic quiz question in full with answers and which are correct (fenced), plus `question_sha256` |
+| `create_quiz` | Create a Classic quiz, always unpublished. Refuses a duplicate title unless `allow_duplicate_title=True`. Never echoes the access code |
+| `update_quiz` | Change a Classic quiz's settings or publish/unpublish it. Two calls (preview, then token) for graded→ungraded type changes and for result-visibility changes after submissions. Question edits on a published quiz need Save in Canvas before students see them |
+| `delete_quiz_with_confirmation` | Delete a Classic quiz (soft delete, restorable from the course's undelete page). Two-step: preview, then confirm with the token |
 | `create_content_migration` | Preview target occupancy, then request a full course-copy migration after explicit confirmation |
 | `create_course_groups` | Preview a NEW course group set, groups and memberships from CSV (`group_name,description,canvas_user_id`); explicit confirmation token required; rejects duplicate/conflicting rows and existing set names; requires `manage_groups_add`, `manage_groups_manage`, `read_roster` |
 | `resume_course_group_creation` | Preview then confirm remaining work using the prior run's server-issued `run_id`; fresh token and full membership revalidation; reports every detected conflict and refuses all writes. Only recorded created IDs are targets; never moves students or adopts existing groups |
