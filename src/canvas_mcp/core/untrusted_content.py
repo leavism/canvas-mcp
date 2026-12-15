@@ -122,6 +122,7 @@ READ_TOOL_CONTENT_POLICIES: dict[str, ReadToolContentPolicy] = {
     "get_peer_review_comments": _fenced("fence_untrusted_fields"),
     "get_peer_review_completion_analytics": _fenced("_fence_peer_review_names"),
     "get_peer_review_followup_list": _fenced("_fence_peer_review_names"),
+    "get_new_quiz": _fenced("fence_untrusted"),
     "get_quiz_details": _fenced("fence_untrusted"),
     "get_quiz_question": _fenced("fence_untrusted"),
     "get_rubric": _fenced("fence_untrusted_inline"),

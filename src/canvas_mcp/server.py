@@ -54,11 +54,13 @@ from .tools import (
     register_educator_file_tools,
     register_educator_messaging_tools,
     register_educator_module_tools,
+    register_educator_new_quiz_tools,
     register_educator_page_crud_tools,
     register_educator_quiz_question_tools,
     register_educator_quiz_tools,
     register_enrollment_tools,
     register_group_creation_tools,
+    register_new_quiz_question_tools,
     register_page_tools,
     register_peer_review_comment_tools,
     register_peer_review_tools,
@@ -502,6 +504,9 @@ def register_all_tools(mcp: FastMCP, role: str = "all") -> None:
         # Classic Quizzes authoring (tools/quizzes.py); no submissions or answers.
         register_educator_quiz_tools(mcp)
         register_educator_quiz_question_tools(mcp)
+        # New Quizzes authoring (tools/new_quizzes.py); same limits.
+        register_educator_new_quiz_tools(mcp)
+        register_new_quiz_question_tools(mcp)
         register_rubric_tools(mcp)
         register_peer_review_tools(mcp)
         register_peer_review_comment_tools(mcp)

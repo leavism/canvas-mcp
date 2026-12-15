@@ -18,6 +18,7 @@ import pytest
 
 from canvas_mcp.core import client as client_module
 from canvas_mcp.core.config import STUDENT_WRITE_TOOL_NAMES
+from canvas_mcp.core.new_quiz_schema import NewEssay
 from canvas_mcp.core.quiz_question_schema import Essay
 
 MARKER = "zzsmuggle"
@@ -38,6 +39,8 @@ EXTRA_ARGS: dict[str, dict[str, Any]] = {
     "update_quiz": {"title": "x"},
     "create_quiz_question": {"question": _ESSAY},
     "update_quiz_question": {"question": _ESSAY},
+    "update_new_quiz": {"title": "x"},
+    "save_new_quiz_question": {"question": NewEssay(question_type="essay", question_text="x", points=1)},
     "bulk_grade_submissions": {"grades": {"5": {"grade": "1"}}},
     "update_discussion_topic": {"title": "x"},
     "update_module": {"name": "x"},
@@ -77,6 +80,10 @@ UNEXERCISABLE = {
     ("send_conversation", "attachment_ids"): "a request-body field, never a path (no f-string path interpolates it)",
     ("send_message", "recipient_ids"): "a request-body field, never a path (no f-string path interpolates it)",
     ("send_peer_review_inbox_messages", "recipient_ids"): "a request-body field, never a path (no f-string path interpolates it)",
+    ("get_new_quiz", "question_id"):
+        "only compared with the IDs in the quiz's question list, never sent",
+    ("delete_new_quiz_question", "question_id"):
+        "only compared with the quiz's question list; the path gets the ID Canvas listed, after a preview",
     ("create_planner_note", "linked_object_id"): "a request-body field, never a path (no f-string path interpolates it)",
     ("update_rubric", "rubric_association_id"):
         "goes only into the request body and an equality check, never a path "
@@ -153,6 +160,13 @@ def _handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"manage_grades": True, "create_announcement": True})
     if last == "groups" and request.method == "GET":
         return httpx.Response(200, json=[_GROUP])
+    if last == "enabled" and parent == "features":
+        return httpx.Response(200, json=["quizzes_next"])
+    if last == "items" and "/api/quiz/" in request.url.path and request.method == "GET":
+        essay = {"interaction_type_slug": "essay", "item_body": "<p>q</p>", "scoring_algorithm": "None"}
+        return httpx.Response(200, json=[
+            {"id": i, "entry_type": "Item", "position": n, "points_possible": 1, "entry": essay}
+            for n, i in enumerate((_dummy("question_id", {}), CLEAN), start=1)])
     if last == "quizzes" and request.method == "GET":
         # Quiz writes check the course still lists the quiz (deleted ones drop out).
         return httpx.Response(200, json=[{"id": int(_dummy("quiz_id", {}))}, {"id": int(CLEAN)}])
@@ -163,6 +177,8 @@ def _handler(request: httpx.Request) -> httpx.Response:
     # user_id 7 matches /users/self (id 7), so ownership checks pass.
     body: dict[str, Any] = {"id": int(last) if last.isdigit() else 7, "user_id": 7,
                             "workflow_state": "completed", "use_rubric_for_grading": True}
+    if parent == "assignments" and last.isdigit():
+        body |= {"is_quiz_lti_assignment": True, "workflow_state": "unpublished"}  # so New Quiz tools go on
     if parent == "submissions" and last.isdigit():
         body["user_id"] = int(last)
     if parent == "courses" and last.isdigit():

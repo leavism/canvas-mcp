@@ -33,8 +33,16 @@ from .rubrics import (
     build_rubric_assessment_form_data,
     rubric_grade_is_confirmed,
 )
+from .student_quizzes import _is_new_quiz
 
 _DELETE_ASSIGNMENT_GUARD = ConfirmationGuard(nothing_done="Nothing was deleted.")
+
+# On a New Quiz's assignment these either break the link to the quiz
+# (submission_types) or belong to the quiz itself, with its own checks.
+_NEW_QUIZ_OWN_FIELDS = (
+    "submission_types", "points_possible", "published", "grading_type", "peer_reviews", "automatic_peer_reviews",
+    "allowed_extensions",
+)
 
 
 class _SubmissionTextParser(HTMLParser):
@@ -1047,7 +1055,8 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
         a failed check, and read it back after): expect_updated_at refuses if
         the assignment changed since you read it; find/replace edits one
         fragment of the current description; require lists strings that must
-        already be present in it.
+        already be present in it. On a New Quiz, change only name, dates and
+        group here; update_new_quiz does the rest.
 
         Args:
             course_identifier: Course code or Canvas ID
@@ -1160,6 +1169,19 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
         if not assignment_data and not guard.fragment:
             return "No fields provided to update. Specify at least one field to modify (e.g., name, description, due_at, points_possible)."
 
+        own_fields = [f for f in _NEW_QUIZ_OWN_FIELDS if f in assignment_data]
+        if own_fields:
+            target = await make_canvas_request("get", f"/courses/{course_id}/assignments/{assignment_id}")
+            if not isinstance(target, dict) or "error" in target:
+                detail = target.get("error") if isinstance(target, dict) else "unexpected response from Canvas"
+                return f"Error fetching assignment: {format_canvas_error(detail)}. Nothing was written."
+            if _is_new_quiz(target):
+                return (
+                    f"❌ Assignment {assignment_id} is a New Quiz, so {', '.join(own_fields)} can't be changed here: it "
+                    "could break the quiz or skip its checks. Use update_new_quiz, or Canvas for what it doesn't offer. "
+                    "This tool can still change a New Quiz's name, dates and assignment group. Nothing was written."
+                )
+
         if guard.active:
             assignment_path = f"/courses/{course_id}/assignments/{assignment_id}"
 
@@ -1239,6 +1261,12 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
         if html_url:
             result += f"  URL: {html_url}\n"
 
+        if "description" in assignment_data and _is_new_quiz(response):
+            result += (
+                "  ⚠️  This is a New Quiz. Students see its instructions, which are separate from this description: change "
+                "them with update_new_quiz.\n"
+            )
+
         return result
 
     @mcp.tool(annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=True))
@@ -1269,6 +1297,12 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
         )
         if "error" in assignment:
             return f"Error fetching assignment details: {assignment['error']}"
+
+        if _is_new_quiz(assignment):
+            return (
+                f"❌ Assignment {assignment_id} is a New Quiz. Deleting only its assignment can leave the quiz behind, so "
+                "use delete_new_quiz, which also makes a backup. Nothing was deleted."
+            )
 
         name = assignment.get("name", "Unknown")
         shown_name = fence_untrusted_inline(name, "assignment name")

@@ -26,6 +26,8 @@ from .messaging import (
     register_shared_messaging_tools,
 )
 from .modules import register_educator_module_tools, register_shared_module_tools
+from .new_quiz_questions import register_new_quiz_question_tools
+from .new_quizzes import register_educator_new_quiz_tools
 from .pages import register_educator_page_crud_tools, register_page_tools
 from .peer_review_comments import register_peer_review_comment_tools
 from .peer_reviews import register_peer_review_tools
@@ -74,6 +76,8 @@ __all__ = [
     'register_student_grade_tools',
     'register_educator_quiz_tools',
     'register_educator_quiz_question_tools',
+    'register_educator_new_quiz_tools',
+    'register_new_quiz_question_tools',
     'register_student_quiz_tools',
     'register_student_calendar_tools',
     'register_student_messaging_tools',

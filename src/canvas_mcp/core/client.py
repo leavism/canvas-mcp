@@ -488,6 +488,17 @@ async def canvas_file_download_client() -> AsyncIterator[httpx.AsyncClient]:
             yield client
 
 
+def _is_throttled(response: httpx.Response) -> bool:
+    """Whether Canvas turned the request away for its rate limit, so it never ran.
+
+    Canvas documents 429, but depending on a server setting its throttle answers
+    a plain-text ``403 Forbidden (Rate Limit Exceeded)`` instead.
+    """
+    if response.status_code == 403:
+        return "rate limit exceeded" in response.text[:200].lower()
+    return response.status_code == 429
+
+
 async def make_canvas_request(
     method: str,
     endpoint: str,
@@ -501,10 +512,11 @@ async def make_canvas_request(
 ) -> Any:
     """Make a request to the Canvas API with proper error handling.
 
-    Automatically retries on rate limit errors (429) with exponential backoff.
+    Automatically retries on rate limit errors (429, or Canvas's 403 "Rate Limit
+    Exceeded") with exponential backoff.
 
     Args:
-        method: HTTP method (get, post, put, delete)
+        method: HTTP method (get, post, put, patch, delete); patch sends JSON only
         endpoint: Canvas API endpoint
         params: Query parameters
         data: Request body data
@@ -647,14 +659,19 @@ async def make_canvas_request(
                                 response = await client.put(url, data=data)
                         else:
                             response = await client.put(url, json=data)
+                    elif method.lower() == "patch":
+                        # The New Quizzes API updates with PATCH, and reads typed
+                        # values (numbers, IP ranges) correctly only from JSON.
+                        response = await client.patch(url, json=data)
                     elif method.lower() == "delete":
                         response = await client.delete(url, params=params)
                     else:
                         return {"error": f"Unsupported method: {method}"}
 
                     response.raise_for_status()
-                    # Some deletes succeed with 204 and no body (quiz questions).
-                    result = response.json() if response.status_code != 204 else {}
+                    # Some writes succeed with no body, e.g. deleting a quiz question.
+                    no_body = response.status_code == 204 or (method.lower() != "get" and not response.content.strip())
+                    result = {} if no_body else response.json()
                     if _pagination is not None:
                         _pagination["current"] = str(response.request.url)
                         _pagination["next"] = response.links.get("next", {}).get("url")
@@ -675,7 +692,7 @@ async def make_canvas_request(
 
                 except httpx.HTTPStatusError as e:
                     # Handle rate limiting with exponential backoff
-                    if e.response.status_code == 429 and attempt < MAX_RETRIES:
+                    if _is_throttled(e.response) and attempt < MAX_RETRIES:
                         # Check for Retry-After header
                         retry_after = e.response.headers.get('Retry-After')
                         if retry_after:
@@ -686,7 +703,7 @@ async def make_canvas_request(
                         else:
                             wait_time = INITIAL_BACKOFF_SECONDS * (2 ** attempt)
 
-                        log_warning(f"Rate limited (429). Retrying in {wait_time}s...", attempt=attempt + 1, max_retries=MAX_RETRIES)
+                        log_warning(f"Rate limited ({e.response.status_code}). Retrying in {wait_time}s...", attempt=attempt + 1, max_retries=MAX_RETRIES)
                         await asyncio.sleep(wait_time)
                         continue
 

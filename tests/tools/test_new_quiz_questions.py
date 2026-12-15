@@ -1,0 +1,409 @@
+"""New Quizzes question tools; the simulated quiz service is in test_new_quizzes.py."""
+
+import copy
+import json
+import re
+from typing import Any
+
+import pytest
+from pydantic import TypeAdapter, ValidationError
+
+from canvas_mcp.core.new_quiz_schema import NewQuizQuestionInput, clean_item
+
+from .test_new_quizzes import (  # noqa: F401  (fixtures)
+    QUIZ,
+    call,
+    canvas,
+    no_waiting,
+    reply,
+    token_from,
+)
+
+ADAPTER = TypeAdapter(NewQuizQuestionInput)
+MC = {"question_type": "multiple_choice", "question_text": "<p>Pick one</p>", "points": 2,
+      "answers": [{"text": "A", "correct": False, "feedback": "<b>no</b>"}, {"text": "List<String> & co", "correct": True},
+                  {"html": "<code>x</code>", "correct": False}]}
+VALID: dict[str, dict[str, Any]] = {
+    "multiple_choice": MC,
+    "multiple_answers": {"question_type": "multiple_answers", "question_text": "Pick some", "points": 1, "answers": [
+        {"text": "A", "correct": True}, {"text": "B", "correct": True, "feedback": "yes"}, {"text": "C", "correct": False}]},
+    "true_false": {"question_type": "true_false", "question_text": "Java is typed", "points": 1, "correct_answer": False},
+    "matching": {"question_type": "matching", "question_text": "Match", "points": 3, "distractors": ["Lion", "bear"],
+                 "pairs": [{"left": "dog <b>", "right": "bark"}, {"left": "cat", "right": "meow"},
+                           {"left": "kitten", "right": "meow"}]},
+    "ordering": {"question_type": "ordering", "question_text": "Sort", "points": 1, "top_label": "First",
+                 "answers": [{"text": "one"}, {"text": "two"}, {"html": "<b>three</b>"}]},
+    "numerical": {"question_type": "numerical", "question_text": "Pi?", "points": 1, "answers": [
+        {"kind": "exact", "value": 3}, {"kind": "exact", "value": 3.14, "margin": 0.01},
+        {"kind": "exact", "value": 0.0000001, "margin": 5, "margin_type": "percent"},
+        {"kind": "range", "start": -3.1, "end": 3.2}, {"kind": "precision", "value": 3.1, "digits": 2, "digits_type": "decimals"},
+        {"kind": "precision", "value": 1200, "digits": 3}]},
+    "essay": {"question_type": "essay", "question_text": "Explain", "points": 10, "max_words": 300, "grading_notes": "Be kind"},
+}
+
+
+def entry(canvas, index: int = 0) -> dict[str, Any]:  # noqa: F811
+    return canvas.items[QUIZ][index]["entry"]
+
+
+async def add(call, canvas, question) -> str:  # noqa: F811
+    result = await call("save_new_quiz_question", question=question)
+    assert "✅" in result, result
+    return canvas.items[QUIZ][-1]["id"]
+
+
+# ---------------------------------------------------------------------------
+# adding
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", sorted(VALID))
+async def test_every_type_is_added_and_verified(call, canvas, kind):  # noqa: F811
+    result = await call("save_new_quiz_question", question=VALID[kind])
+    assert "✅ Added" in result and "Verified" in result, result
+    assert len(canvas.writes()) == 1 and f"Type: {kind}" in result
+    sent = canvas.writes()[0][2]["item"]
+    assert sent["entry_type"] == "Item" and sent["position"] == 1
+
+
+@pytest.mark.asyncio
+async def test_answers_reach_canvas_in_its_own_shapes(call, canvas):  # noqa: F811
+    for kind in ("multiple_choice", "multiple_answers", "true_false", "matching", "ordering", "numerical", "essay"):
+        await add(call, canvas, VALID[kind])
+    mc, ma, tf, match, order, num, essay = (entry(canvas, i) for i in range(7))
+
+    choices = mc["interaction_data"]["choices"]
+    assert [c["item_body"] for c in choices] == [
+        "<p>A</p>", "<p>List&lt;String&gt; &amp; co</p>", "<code>x</code>"]
+    assert [c["position"] for c in choices] == [1, 2, 3]
+    assert mc["scoring_data"] == {"value": choices[1]["id"]} and mc["answer_feedback"] == {choices[0]["id"]: "<b>no</b>"}
+    assert len({c["id"] for c in choices}) == 3 and all(re.fullmatch(r"[0-9a-f-]{36}", c["id"]) for c in choices)
+
+    assert ma["scoring_data"]["value"] == [c["id"] for c in ma["interaction_data"]["choices"][:2]]
+    assert ma["scoring_algorithm"] == "PartialScore"
+    assert tf["scoring_data"] == {"value": False} and tf["interaction_data"] == {"true_choice": "True", "false_choice": "False"}
+
+    assert match["interaction_data"]["answers"] == ["bark", "bear", "Lion", "meow"]
+    by_id = {q["id"]: q["item_body"] for q in match["interaction_data"]["questions"]}
+    assert {by_id[i]: right for i, right in match["scoring_data"]["value"].items()} == {
+        "dog <b>": "bark", "cat": "meow", "kitten": "meow"}
+    assert match["scoring_data"]["edit_data"]["distractors"] == ["Lion", "bear"]
+    assert len(match["scoring_data"]["edit_data"]["matches"]) == 3
+
+    stored = order["interaction_data"]["choices"]
+    assert [stored[i]["item_body"] for i in order["scoring_data"]["value"]] == ["<p>one</p>", "<p>two</p>", "<b>three</b>"]
+    assert list(stored) != order["scoring_data"]["value"], "the order sent must not be the answer"
+    assert order["properties"]["include_labels"] is True and order["properties"]["shuffle_rules"] is None
+
+    rows = [{k: v for k, v in a.items() if k != "id"} for a in num["scoring_data"]["value"]]
+    assert rows == [
+        {"type": "exactResponse", "value": "3"},
+        {"type": "marginOfError", "value": "3.14", "margin": "0.01", "margin_type": "absolute"},
+        {"type": "marginOfError", "value": "0.0000001", "margin": "5", "margin_type": "percent"},
+        {"type": "withinARange", "start": "-3.1", "end": "3.2"},
+        {"type": "preciseResponse", "value": "3.10", "precision": "2", "precision_type": "decimals"},
+        {"type": "preciseResponse", "value": "1200", "precision": "3", "precision_type": "significantDigits"},
+    ]
+    data = essay["interaction_data"]
+    assert (data["word_limit_enabled"], data["word_limit_min"], data["word_limit_max"]) == (True, "0", "300")
+    assert essay["scoring_data"] == {"value": "Be kind"} and essay["scoring_algorithm"] == "None"
+
+
+@pytest.mark.asyncio
+async def test_two_item_ordering_never_gives_the_order_away(call, canvas):  # noqa: F811
+    for n in range(12):
+        await add(call, canvas, {**VALID["ordering"], "question_text": f"Sort {n}", "answers": [{"text": "a"}, {"text": "b"}]})
+        stored = entry(canvas, n)
+        assert list(stored["interaction_data"]["choices"]) != stored["scoring_data"]["value"]
+
+
+@pytest.mark.parametrize("value, digits, kind, sent", [
+    (3.1, 3, "significant", "3.10"), (0.05, 2, "significant", "0.050"), (1234, 2, "significant", "1234"),
+    (0, 2, "significant", "0.0"), (-2.5, 1, "decimals", "-2.5"), (2.345, 2, "decimals", "2.345"),
+])
+def test_precise_numbers_get_enough_digits(value, digits, kind, sent):
+    from canvas_mcp.core.new_quiz_schema import NewPreciseNumber, _precise
+
+    assert _precise(NewPreciseNumber(kind="precision", value=value, digits=digits, digits_type=kind)) == sent
+
+
+@pytest.mark.parametrize("kind, changes, needle", [
+    ("multiple_choice", {"answers": [{"text": "A", "correct": True}, {"text": "B", "correct": True}]}, "exactly one correct"),
+    ("multiple_choice", {"answers": [{"text": "A", "correct": True}, {"text": "A ", "correct": False}]}, "different"),
+    ("multiple_choice", {"answers": [{"text": "A", "html": "B", "correct": True}, {"text": "C", "correct": False}]}, "not both"),
+    ("multiple_choice", {"points": 0}, "greater than 0"),
+    ("multiple_choice", {"interaction_data": {}}, "Extra inputs"),
+    ("multiple_answers", {"answers": [{"text": "A", "correct": False}, {"text": "B", "correct": False}]}, "at least one"),
+    ("matching", {"distractors": ["meow"]}, "cannot equal"),
+    ("matching", {"pairs": [{"left": "a", "right": "x"}, {"left": "a ", "right": "y"}]}, "different"),
+    ("ordering", {"answers": [{"text": "a"}, {"text": "a"}]}, "different"),
+    ("ordering", {"answers": [{"text": "a", "correct": True}, {"text": "b"}]}, "Extra inputs"),
+    ("numerical", {"answers": [{"kind": "range", "start": 2, "end": 1}]}, "start must not"),
+    ("numerical", {"answers": [{"kind": "exact", "value": float("nan")}]}, "finite"),
+    ("essay", {"max_words": -1}, "greater than or equal"),
+    ("essay", {"question_type": "file_upload"}, "does not match any"),
+])
+def test_bad_questions_are_rejected_by_the_schema(kind, changes, needle):
+    with pytest.raises(ValidationError, match=re.escape(needle)):
+        ADAPTER.validate_python({**VALID[kind], **changes})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changes, needle", [
+    ({"question_text": "<p>What does List<String> hold?</p>"}, "question_text contains"),
+    ({"question_text": "<p></p>"}, "shows nothing"),
+    ({"answers": [{"html": '<img src="/courses/1/files/2/preview" onerror="x()">', "correct": True}, {"text": "B", "correct": False}]},
+     "script attribute onerror"),
+    ({"answers": [{"html": '<a href="java&#10;script:x()">A</a>', "correct": True}, {"text": "B", "correct": False}]}, "javascript: link"),
+    ({"answers": [{"html": "<p><script>x()</script>A</p>", "correct": True}, {"text": "B", "correct": False}]}, "<script>"),
+    ({"general_feedback": '<a href="data:text/html;base64,AAAA">x</a>'}, "data: link"),
+    ({"question_text": '<p>Look <img src="https://bucket.s3.amazonaws.com/a.png?X-Amz-Expires=300&amp;X-Amz-Signature=1"></p>'},
+     "temporary file link"),
+])
+async def test_html_that_would_break_or_run_is_refused(call, canvas, changes, needle):  # noqa: F811
+    result = await call("save_new_quiz_question", question={**MC, **changes})
+    assert needle in result and canvas.requests == []
+
+
+@pytest.mark.asyncio
+async def test_plain_javascript_words_and_inline_images_are_fine(call, canvas):  # noqa: F811
+    html = '<p title="JavaScript: the basics">x <img src="data:image/png;base64,AAAA"></p>'
+    assert "✅" in await call("save_new_quiz_question", question={**MC, "question_text": html})
+
+
+@pytest.mark.asyncio
+async def test_fence_markers_are_refused(call, canvas):  # noqa: F811
+    from canvas_mcp.core.untrusted_content import fence_untrusted_inline
+
+    pasted = {**VALID["matching"], "pairs": [{"left": fence_untrusted_inline("a", "quiz match"), "right": "b"}]}
+    assert "✅" not in await call("save_new_quiz_question", question=pasted)
+    assert canvas.requests == []
+
+
+@pytest.mark.asyncio
+async def test_duplicates_are_refused_unless_allowed(call, canvas):  # noqa: F811
+    first = await add(call, canvas, MC)
+    again = await call("save_new_quiz_question", question=MC)
+    assert "already has this question" in again and first in again and len(canvas.writes()) == 1
+    assert "✅" in await call("save_new_quiz_question", question=MC, allow_duplicate=True)
+
+
+@pytest.mark.asyncio
+async def test_position_and_points_are_reported(call, canvas):  # noqa: F811
+    await add(call, canvas, VALID["essay"])
+    result = await call("save_new_quiz_question", question=VALID["true_false"])
+    assert "Place: 2 of 2" in result and "All question points: 11, but the quiz is worth 10" in result
+    result = await call("save_new_quiz_question", question=MC, position=1)
+    assert "Place: 1 of 3" in result and canvas.items[QUIZ][0]["entry"]["interaction_type_slug"] == "choice"
+    assert "position must be 1 to 4" in await call("save_new_quiz_question", question=VALID["matching"], position=9)
+
+
+@pytest.mark.asyncio
+async def test_position_follows_gaps_in_canvas_numbers(call, canvas):  # noqa: F811
+    for kind in ("essay", "true_false"):
+        await add(call, canvas, VALID[kind])
+    canvas.items[QUIZ][0]["position"], canvas.items[QUIZ][1]["position"] = 4, 9
+    canvas.before[("POST", "/items")] = None
+    await call("save_new_quiz_question", question=MC)
+    assert canvas.writes()[-1][2]["item"]["position"] == 10
+
+
+@pytest.mark.asyncio
+async def test_refusals_and_unclear_answers(call, canvas):  # noqa: F811
+    canvas.before[("POST", "/items")] = reply(422, {"errors": {"scoring_data": ["can't be blank"]}})
+    result = await call("save_new_quiz_question", question=MC)
+    assert "can't be blank" in result and "✅" not in result
+    canvas.before[("POST", "/items")] = reply(502, {"message": "Bad Gateway"})
+    assert "may have been saved" in await call("save_new_quiz_question", question=MC)
+
+
+@pytest.mark.asyncio
+async def test_what_canvas_changed_is_reported(call, canvas):  # noqa: F811
+    def mangle(request):
+        canvas.before.clear()
+        response = canvas.handle(request)
+        entry(canvas)["scoring_data"] = {"value": "nobody"}
+        return response
+
+    canvas.before[("POST", "/items")] = mangle
+    result = await call("save_new_quiz_question", question=MC)
+    assert "Could not confirm" in result and "correct_answers" in result
+
+
+# ---------------------------------------------------------------------------
+# replacing
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", sorted(VALID))
+async def test_changing_only_the_text_keeps_everything_else(call, canvas, kind):  # noqa: F811
+    question = {**VALID[kind], "title": "Q1", "correct_feedback": "<b>Yes</b>"}
+    question_id = await add(call, canvas, question)
+    before = copy.deepcopy(entry(canvas))
+    bare = {k: v for k, v in VALID[kind].items() if k not in ("distractors", "max_words", "grading_notes", "top_label")}
+    result = await call("save_new_quiz_question", question_id=question_id, question={**bare, "question_text": "New text"})
+    assert "✅ Replaced" in result and "Changed: question_text\n" in result, result
+    after = entry(canvas)
+    assert {k: v for k, v in after.items() if k != "item_body"} == {k: v for k, v in before.items() if k != "item_body"}
+
+
+@pytest.mark.asyncio
+async def test_new_key_reworded_answer_and_order(call, canvas):  # noqa: F811
+    question_id = await add(call, canvas, MC)
+    a, b, x = (c["id"] for c in entry(canvas)["interaction_data"]["choices"])
+    changed = {**MC, "answers": [{"html": "<code>x</code>", "correct": True}, {"text": "Alpha", "correct": False, "id": a},
+                                 {"text": "List<String> & co", "correct": False}]}
+    result = await call("save_new_quiz_question", question_id=question_id, question=changed)
+    assert "✅" in result, result
+    stored = entry(canvas)
+    assert [c["id"] for c in stored["interaction_data"]["choices"]] == [x, a, b]
+    assert stored["scoring_data"]["value"] == x and stored["answer_feedback"] == {a: "<b>no</b>"}
+
+
+@pytest.mark.asyncio
+async def test_locked_answers_stay_locked_when_the_order_changes(call, canvas):  # noqa: F811
+    question_id = await add(call, canvas, {**MC, "shuffle_answers": True})
+    entry(canvas)["properties"]["shuffle_rules"]["choices"]["to_lock"] = [2]
+    answers = [MC["answers"][2], MC["answers"][0], MC["answers"][1]]
+    assert "✅" in await call("save_new_quiz_question", question_id=question_id, question={**MC, "answers": answers})
+    assert entry(canvas)["properties"]["shuffle_rules"]["choices"] == {"to_lock": [0], "shuffled": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, field, extra", [
+    ("multiple_choice", "answers", {"text": "New", "correct": False}), ("ordering", "answers", {"text": "New"}),
+    ("matching", "pairs", {"left": "New", "right": "bark"}),
+])
+async def test_adding_or_removing_answers_is_refused(call, canvas, kind, field, extra):  # noqa: F811
+    question_id = await add(call, canvas, VALID[kind])
+    for rows in ([*VALID[kind][field], extra], VALID[kind][field][:2]):
+        rows = [{**r, "correct": n == 0} if "correct" in r else r for n, r in enumerate(rows)]
+        result = await call("save_new_quiz_question", question_id=question_id, question={**VALID[kind], field: rows})
+        assert "delete the question and save it as a new one" in result
+    assert len(canvas.writes()) == 1
+
+
+@pytest.mark.asyncio
+async def test_reworded_answer_with_feedback_needs_its_id(call, canvas):  # noqa: F811
+    question_id = await add(call, canvas, MC)
+    answers = [{"text": "Alpha", "correct": False}, *MC["answers"][1:]]
+    result = await call("save_new_quiz_question", question_id=question_id, question={**MC, "answers": answers})
+    assert "has its own feedback" in result and len(canvas.writes()) == 1
+    answers[0]["feedback"] = ""
+    assert "✅" in await call("save_new_quiz_question", question_id=question_id, question={**MC, "answers": answers})
+
+
+@pytest.mark.asyncio
+async def test_essay_limit_can_be_removed_and_stale_copies_follow(call, canvas):  # noqa: F811
+    question_id = await add(call, canvas, VALID["essay"])
+    entry(canvas)["properties"] = {"word_limit": True, "word_limit_min": 0, "word_limit_max": 300, "spell_check": False}
+    essay = {"question_type": "essay", "question_text": "Explain", "points": 10}
+    assert "✅" in await call("save_new_quiz_question", question_id=question_id, question={**essay, "max_words": 0})
+    assert entry(canvas)["interaction_data"]["word_limit_enabled"] is False
+    assert entry(canvas)["properties"] == {"word_limit": False, "word_limit_min": 0, "word_limit_max": 0, "spell_check": False}
+    result = await call("save_new_quiz_question", question_id=question_id, question={**essay, "min_words": 5})
+    assert "needs max_words" in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change, needle", [
+    ({"status": "immutable"}, "locked it"), ({"entry_editable": False}, "can't edit it"),
+    ({"entry_type": "BankEntry"}, "item bank question"), ({"slug": "hot-spot"}, "don't cover its type"),
+    ({"algorithm": "VaryPointsByAnswer"}, "different points per answer"), ({}, "type can't be changed"),
+])
+async def test_questions_these_tools_must_not_edit(call, canvas, change, needle):  # noqa: F811
+    question_id = await add(call, canvas, MC)
+    record = canvas.items[QUIZ][0]
+    record.update({k: v for k, v in change.items() if k in ("status", "entry_editable", "entry_type")})
+    if "slug" in change:
+        record["entry"]["interaction_type_slug"] = change["slug"]
+    if "algorithm" in change:
+        record["entry"]["scoring_algorithm"] = change["algorithm"]
+    question = MC if change else VALID["essay"]
+    result = await call("save_new_quiz_question", question_id=question_id, question=question)
+    assert needle in result and len(canvas.writes()) == 1
+
+
+@pytest.mark.asyncio
+async def test_stale_question_hash_is_refused(call, canvas):  # noqa: F811
+    question_id = await add(call, canvas, MC)
+    sha = re.search(r"question_sha256: (\w+)", await call("get_new_quiz", question_id=question_id)).group(1)
+    entry(canvas)["item_body"] = "<p>Edited in Canvas</p>"
+    result = await call("save_new_quiz_question", question_id=question_id, question=MC, expect_question_sha256=sha)
+    assert "changed since it was read" in result and len(canvas.writes()) == 1
+
+
+# ---------------------------------------------------------------------------
+# reading
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", sorted(VALID))
+async def test_detail_shows_every_answer_and_id(call, canvas, kind):  # noqa: F811
+    question_id = await add(call, canvas, VALID[kind])
+    detail = await call("get_new_quiz", question_id=question_id)
+    for row in [*VALID[kind].get("answers", []), *VALID[kind].get("pairs", [])]:
+        for field in ("html", "left", "right"):
+            assert row.get(field) is None or row[field] in detail
+    data = entry(canvas)["interaction_data"]
+    ids = [*(data.get("choices") or []), *(q["id"] for q in data.get("questions", []))]
+    for found in ids:
+        assert (found["id"] if isinstance(found, dict) else found) in detail
+
+
+@pytest.mark.asyncio
+async def test_unknown_types_are_shown_as_stored(call, canvas):  # noqa: F811
+    record = canvas.add_item(entry={"interaction_type_slug": "hot-spot", "item_body": "<p>Click</p>",
+                                    "scoring_data": {"value": [{"type": "square"}]}})
+    detail = await call("get_new_quiz", question_id=record["id"])
+    assert "can't edit this type" in detail and '"square"' in detail
+
+
+def test_items_are_cleaned_without_changing_plain_text():
+    theme = '<link rel="stylesheet" href="https://files.example/theme.css">'
+    item = clean_item({"entry_type": "Item", "entry": {
+        "interaction_type_slug": "choice",
+        "item_body": theme + '<p><img alt="a" src="https://x.s3.amazonaws.com/1?X-Amz-Expires=3" '
+                             'data-old-link="/courses/1/files/2/preview"></p><script src="https://files.example/t.js"></script>',
+        "interaction_data": {"choices": [{"id": "b", "position": 2, "itemBody": "<p>B</p>"},
+                                         {"id": "a", "position": 1, "itemBody": "<p>A</p>", "item_body": "<p>kept</p>"}]},
+        "properties": {"shuffleRules": {"choices": {"toLock": [], "shuffled": True}}}}})
+    entry_ = item["entry"]
+    assert entry_["item_body"] == '<p><img alt="a" src="/courses/1/files/2/preview"></p>'
+    assert [c["item_body"] for c in entry_["interaction_data"]["choices"]] == ["<p>B</p>", "<p>kept</p>"]
+    assert entry_["properties"] == {"shuffle_rules": {"choices": {"to_lock": [], "shuffled": True}}}
+    plain = {"entry_type": "Item", "entry": {"interaction_type_slug": "matching", "interaction_data": {
+        "questions": [{"id": "1", "item_body": theme}], "answers": [theme]}}}
+    assert clean_item(plain) == plain
+
+
+# ---------------------------------------------------------------------------
+# deleting
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_delete_previews_a_backup_then_deletes(call, canvas):  # noqa: F811
+    question_id = await add(call, canvas, MC)
+    preview = await call("delete_new_quiz_question", question_id=question_id)
+    backup = json.loads(next(line for line in preview.splitlines() if line.startswith('{"entry_type"')))
+    assert backup["entry"]["scoring_data"] == entry(canvas)["scoring_data"] and len(canvas.writes()) == 1
+    result = await call("delete_new_quiz_question", question_id=question_id, confirmation_token=token_from(preview))
+    assert "✅" in result and "0 question(s) left" in result and canvas.items[QUIZ] == []
+
+
+@pytest.mark.asyncio
+async def test_delete_refuses_stimuli_and_locked_questions(call, canvas):  # noqa: F811
+    stimulus = canvas.add_item(entry_type="Stimulus", entry={"title": "Passage"})
+    locked = canvas.add_item(status="immutable", entry={"interaction_type_slug": "essay", "item_body": "x"})
+    for record in (stimulus, locked):
+        assert "can't be deleted here" in await call("delete_new_quiz_question", question_id=record["id"])
+    assert canvas.writes() == []
+
+
+@pytest.mark.asyncio
+async def test_delete_token_is_void_when_the_question_changes(call, canvas):  # noqa: F811
+    question_id = await add(call, canvas, MC)
+    token = token_from(await call("delete_new_quiz_question", question_id=question_id))
+    entry(canvas)["item_body"] = "<p>Edited</p>"
+    result = await call("delete_new_quiz_question", question_id=question_id, confirmation_token=token)
+    assert "does not match" in result and len(canvas.items[QUIZ]) == 1
