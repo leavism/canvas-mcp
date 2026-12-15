@@ -136,7 +136,7 @@ Course management, grading, and analytics. Requires instructor/TA role.
 | `get_student_submission` | One student’s current submitted text and visible text comments; requires `manage_grades`, preserves anonymization redaction, and caps output |
 | `get_assignment_analytics` | Performance statistics |
 | `create_assignment` | Create new assignment with due date, submission types, peer reviews |
-| `update_assignment` | Update existing assignment (name, due date, points, published, etc.). Optional guards: `expect_updated_at`, `find`/`replace` on the description, `require` (see Guarded edits) |
+| `update_assignment` | Update existing assignment (name, due date, points, published, etc.). On a New Quiz only name, dates and group; use `update_new_quiz` for the rest. Optional guards: `expect_updated_at`, `find`/`replace` on the description, `require` (see Guarded edits) |
 | `delete_assignment_with_confirmation` | Delete an assignment (two-step: preview, then confirm with the token) |
 | `list_quiz_questions` | A Classic quiz's questions: IDs, types, points, short preview (fenced). No submissions or answers by students |
 | `get_quiz_question` | One Classic quiz question in full with answers and which are correct (fenced), plus `question_sha256` |
@@ -146,6 +146,12 @@ Course management, grading, and analytics. Requires instructor/TA role.
 | `create_quiz_question` | Add one question to a Classic quiz; `question.question_type` picks one of 11 typed schemas. Escape code in HTML fields (`List&lt;String&gt;`). Call once per question, in order |
 | `update_quiz_question` | Replace a question with the complete version you send (read it first; omitted answers are deleted). After submissions: ask the user for `regrade_option`, then preview and token |
 | `delete_quiz_question_with_confirmation` | Delete one question (two-step; treat as permanent) |
+| `get_new_quiz` | A New Quiz's settings and short question list, or one question in full (`question_id`). `quiz_id` is its assignment ID (from `list_quizzes`). No student answers, never the access code |
+| `create_new_quiz` | Create a New Quiz, always unpublished. `points_possible` is required. If the user doesn't say Classic or New, ask |
+| `update_new_quiz` | Change settings, only while the quiz is unpublished (edits to a published New Quiz reach students at once). Publish or unpublish in a call of its own: preview, then token. Before unpublishing, ask the user to check the Moderate page: Canvas can't show attempts in progress |
+| `delete_new_quiz` | Delete an unpublished New Quiz (two-step; permanent). Give the user the JSON backup from the preview |
+| `save_new_quiz_question` | Add a question, or replace one with `question_id` (read it first, send it whole). Types: multiple_choice, multiple_answers, true_false, matching, ordering, numerical, essay. The number of answers can't change: delete and add instead |
+| `delete_new_quiz_question` | Delete one question from an unpublished New Quiz (two-step; permanent, backup in the preview) |
 | `create_content_migration` | Preview target occupancy, then request a full course-copy migration after explicit confirmation |
 | `create_course_groups` | Preview a NEW course group set, groups and memberships from CSV (`group_name,description,canvas_user_id`); explicit confirmation token required; rejects duplicate/conflicting rows and existing set names; requires `manage_groups_add`, `manage_groups_manage`, `read_roster` |
 | `resume_course_group_creation` | Preview then confirm remaining work using the prior run's server-issued `run_id`; fresh token and full membership revalidation; reports every detected conflict and refuses all writes. Only recorded created IDs are targets; never moves students or adopts existing groups |

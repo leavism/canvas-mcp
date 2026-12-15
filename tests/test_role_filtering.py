@@ -284,8 +284,8 @@ class TestRoleFiltering:
 
     @pytest.mark.asyncio
     async def test_educator_tool_count(self):
-        """Educator role should have approximately 104 tools (96 upstream + 8 Classic quiz tools)."""
+        """Educator role should have approximately 110 tools (96 upstream + 14 quiz tools)."""
         mcp = FastMCP(name="test-educator")
         register_all_tools(mcp, role="educator")
         tools = await _get_tool_names(mcp)
-        assert 80 <= len(tools) <= 110, f"Expected ~104 educator tools, got {len(tools)}: {sorted(tools)}"
+        assert 80 <= len(tools) <= 116, f"Expected ~110 educator tools, got {len(tools)}: {sorted(tools)}"

@@ -11,8 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Classic Quizzes authoring tools (educator), on the leavism fork.** `list_quiz_questions` and `get_quiz_question` read a quiz's questions and answers; `create_quiz` (always unpublished, refuses duplicate titles), `update_quiz` (settings and publish/unpublish) and `delete_quiz_with_confirmation` (two-step) write. Graded-to-ungraded type changes and result-visibility changes after submissions need a preview and token. Every write is read back before it is reported as done. The access code is never shown back, and no tool reads submissions or student answers. `create_quiz_question`, `update_quiz_question` and `delete_quiz_question_with_confirmation` author 11 question types through strict per-type schemas; updates send the whole question and keep answer IDs, and need a regrade choice and token after submissions.
 
+- **New Quizzes authoring tools (educator), on the leavism fork.** `get_new_quiz`, `create_new_quiz` (always unpublished), `update_new_quiz`, `delete_new_quiz`, `save_new_quiz_question` (seven question types) and `delete_new_quiz_question`. Settings and questions change only while a quiz is unpublished, because an edit to a published New Quiz reaches students at once. Publishing, unpublishing and deleting are two-step, and delete previews hold a JSON backup. Every setting is compared before and after an update.
+
 ### Changed
 
+- `update_assignment` refuses to change a New Quiz's submission types, points, published state and other settings that belong to the quiz, and `delete_assignment_with_confirmation` refuses New Quizzes. Changing the submission type would detach the quiz from its assignment.
 - **`update_module` previews before it publishes or unpublishes items.** Canvas applies a module's `published` to every item in it, so publishing a module made its draft quizzes and assignments visible with no warning. The first call now lists the items that change, and published work a hidden module holds back, and returns a confirmation token. The result names items Canvas left as they were, such as quizzes with submissions.
 - `create_module` no longer says that it publishes: Canvas creates every module unpublished.
 
@@ -23,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `update_discussion_topic` keeps a draft unpublished when only its lock date is set (Canvas publishes it otherwise), and refuses dates on a graded discussion, where Canvas uses the assignment's.
 - Classic quiz tools: code that parses as real HTML (`a<b && c>d`, `List<I>`) is refused instead of losing text; image-only answers keep their own IDs when reordered; a lost image, link or embed is no longer reported as verified; a refused write shows Canvas's reason, and a timeout says the change may have been saved; `update_quiz` says that publishing a graded quiz can notify students, and that republishing doesn't update the copy students take; `get_quiz_question` no longer shortens `>>>` in answers; theme files that Canvas adds around HTML at some schools are dropped on read, so existing questions there can be edited; resending a question unchanged with `no_regrade` cancels a waiting regrade; the extra options of matching questions from copied courses are shown and kept; edits to code indentation are listed as changes.
 - A successful Canvas reply with no body (HTTP 204, e.g. deleting a quiz question) is no longer reported as an error.
+- Canvas's `403 Forbidden (Rate Limit Exceeded)` is retried like a 429.
 
 ## [1.19.0]
 

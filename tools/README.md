@@ -1017,7 +1017,7 @@ Delete an assignment. **Permanent, and it takes every submission and grade with 
 
 ### Classic Quiz Authoring
 
-Educator tools for Canvas **Classic Quizzes** (`tools/quizzes.py`). New Quizzes are not covered. None of these tools read quiz submissions or student answers. The access code is never shown back: results only say whether one is set.
+Educator tools for Canvas **Classic Quizzes** (`tools/quizzes.py`). For New Quizzes see the next section. None of these tools read quiz submissions or student answers. The access code is never shown back: results only say whether one is set.
 
 Canvas gives students a copy of a quiz that it builds when the quiz is published. Settings changed here apply at once. Question edits on an already-published quiz don't reach students until the quiz is saved in Canvas. Canvas's API doesn't report whether any are waiting, so the tools state the rule for published quizzes.
 
@@ -1079,6 +1079,70 @@ Once students may have submitted, `regrade_option` is required (`no_regrade`, `c
 
 #### `delete_quiz_question_with_confirmation`
 Delete a question. Two-step: preview, then confirm with the token. Treat it as permanent.
+
+**Parameters:** `course_identifier`, `quiz_id`, `question_id`, `confirmation_token` (optional)
+
+### New Quiz Authoring
+
+Educator tools for Canvas **New Quizzes** (`tools/new_quizzes.py`, `tools/new_quiz_questions.py`). New Quizzes must be on in the course (Settings, Feature Options). A New Quiz's `quiz_id` is its assignment ID, which `list_quizzes` shows. None of these tools read submissions or student answers, and the access code is never shown.
+
+How New Quizzes differ from Classic, and what the tools do about it:
+
+- **No Save step.** An edit to a published quiz reaches students at once, so settings and questions change only while the quiz is unpublished and nobody has submitted. To change the dates of a published one, use `update_assignment`.
+- **Canvas can't show attempts in progress**, or scores that haven't reached it. Before unpublishing or deleting, check the quiz's Moderate page.
+- **Deleting is permanent** as far as these tools know. Previews include a JSON backup.
+- **The quiz's points and its questions' points are separate.** Canvas scales each score to the quiz's points. Results show both.
+- Canvas drops settings it doesn't accept without an error, so each update compares every setting before and after.
+
+#### `get_new_quiz`
+Settings, dates, question list and `settings_sha256`. With `question_id`, one question in full: fenced text, answers with their IDs, which are correct, feedback and `question_sha256`. Read-only.
+
+**Parameters:** `course_identifier`, `quiz_id`, `question_id` (optional)
+
+#### `create_new_quiz`
+Create a New Quiz. **Always unpublished**; publish it with `update_new_quiz`. Refuses a title another New Quiz has unless `allow_duplicate_title=True`. The result is verified by reading the quiz back, and says what students will see after submitting (by default everything, correct answers included).
+
+**Parameters:** `course_identifier`, `title`, `points_possible` (above 0), and optional `instructions` (HTML), `assignment_group_id`, `due_at`, `unlock_at`, `lock_at`, `time_limit` (minutes), `allowed_attempts` (-1 or 1-100), `scoring_policy` (`keep_highest`, `keep_latest`, `keep_average`, `keep_first`), `shuffle_answers`, `shuffle_questions`, `one_question_at_a_time`, `cant_go_back`, `calculator` (`none`, `basic`, `scientific`), `access_code`, `student_results`, `allow_duplicate_title`.
+
+`student_results` is `"all"` or an object with any of `points_awarded`, `points_possible`, `questions`, `question_feedback`, `responses`, `correctness` and `correct_answers`. Parts left out stay as they are, and hiding a part hides the parts that need it: `{"correct_answers": false}` hides only the correct answers. Hiding results doesn't hide the score in Grades.
+
+**Example:** "Create a New Quiz called Week 6 Review worth 20 points with a 30 minute limit"
+
+#### `update_new_quiz`
+Change settings, or publish or unpublish. Settings take the same parameters as `create_new_quiz`: an empty date clears it, `time_limit=0` removes the limit and an empty `access_code` removes the code. Optional `expect_settings_sha256` refuses the edit if the settings changed since you read them.
+
+Publishing and unpublishing are a call of their own (`published` alone) and two-step: preview, then `confirmation_token`. Publishing can send students Canvas's "Assignment Created" notification. Unpublishing is refused once students have submitted.
+
+**Example:** "Give the Week 6 New Quiz two attempts" · "Publish the Week 6 New Quiz"
+
+#### `delete_new_quiz`
+Delete a New Quiz. Two-step; only unpublished quizzes without submissions. The preview holds a JSON backup of the settings and questions, without the access code.
+
+**Parameters:** `course_identifier`, `quiz_id`, `require_title_match` (optional), `confirmation_token` (optional)
+
+#### `save_new_quiz_question`
+Add a question to an unpublished New Quiz, or replace one when `question_id` is given. `question` is an object whose `question_type` decides its other fields; unknown fields are rejected.
+
+| `question_type` | Fields besides `question_text`, `points` |
+|---|---|
+| `multiple_choice` | `answers`: 2-20 of `{text or html, correct, feedback}`, exactly one correct; optional `shuffle_answers` |
+| `multiple_answers` | The same, at least one correct; optional `partial_credit` (default true: wrong picks cancel right ones) |
+| `true_false` | `correct_answer` |
+| `matching` | `pairs` of `{left, right}`, optional `distractors`, `partial_credit` (default true) |
+| `ordering` | `answers` of `{text or html}` in the correct order, optional `top_label`, `bottom_label` |
+| `numerical` | `answers`, each `{kind: exact, value, margin, margin_type}`, `{kind: range, start, end}` or `{kind: precision, value, digits, digits_type}` |
+| `essay` | Optional `min_words`, `max_words`, `grading_notes` |
+
+All types also take optional `title` (students don't see it), `correct_feedback`, `incorrect_feedback`, `general_feedback` and `calculator`. `question_text`, `html` and feedback are HTML, so write code's `<` and `>` as `&lt;` and `&gt;`. Answer `text` and matching pairs are plain text. Scripts, event handlers and temporary file links are refused.
+
+When replacing, send the whole question. Text and options left out are kept, and `""` clears text. Pass an answer's `id` when rewording it. The type and the number of answers or pairs can't change, because Canvas can leave blank answers behind: delete the question and add a new one at the same `position`.
+
+**Parameters:** `course_identifier`, `quiz_id`, `question`, and optional `question_id`, `position`, `allow_duplicate`, `expect_question_sha256`
+
+**Example:** "Add a question to the Week 6 New Quiz: put these sorting steps in order"
+
+#### `delete_new_quiz_question`
+Delete one question. Two-step and permanent; the preview holds the question as a JSON backup.
 
 **Parameters:** `course_identifier`, `quiz_id`, `question_id`, `confirmation_token` (optional)
 

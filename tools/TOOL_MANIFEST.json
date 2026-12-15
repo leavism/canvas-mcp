@@ -771,6 +771,427 @@
       ]
     },
     {
+      "name": "get_new_quiz",
+      "category": "educator",
+      "description": "Read a New Quiz: settings, dates and a short question list, or one question in full with its answers (question_id)",
+      "parameters": [
+        {
+          "name": "course_identifier",
+          "type": "string | integer",
+          "required": true,
+          "description": "Course code or Canvas ID"
+        },
+        {
+          "name": "quiz_id",
+          "type": "string | integer",
+          "required": true,
+          "description": "The New Quiz's ID, which is its assignment ID (from list_quizzes)"
+        },
+        {
+          "name": "question_id",
+          "type": "string | integer",
+          "required": false,
+          "description": "Show only this question, in full"
+        }
+      ],
+      "returns": "Settings, points check, question list and settings_sha256, or one question with answer IDs and question_sha256. Never shows the access code",
+      "examples": [
+        "Show me the settings and questions of the Week 6 New Quiz"
+      ]
+    },
+    {
+      "name": "create_new_quiz",
+      "category": "educator",
+      "description": "Create a New Quiz, always unpublished. Refuses a title another New Quiz has",
+      "parameters": [
+        {
+          "name": "course_identifier",
+          "type": "string | integer",
+          "required": true,
+          "description": "Course code or Canvas ID"
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "required": true,
+          "description": "Quiz title (1-255 characters)"
+        },
+        {
+          "name": "points_possible",
+          "type": "number",
+          "required": true,
+          "description": "What the quiz is worth in Grades, above 0. Question points are separate, and Canvas scales the score to this"
+        },
+        {
+          "name": "instructions",
+          "type": "string",
+          "required": false,
+          "description": "Instructions shown to students (HTML)"
+        },
+        {
+          "name": "assignment_group_id",
+          "type": "string | integer",
+          "required": false,
+          "description": "Assignment group"
+        },
+        {
+          "name": "due_at",
+          "type": "string",
+          "required": false,
+          "description": "Due date, ISO 8601"
+        },
+        {
+          "name": "unlock_at",
+          "type": "string",
+          "required": false,
+          "description": "Available-from date, ISO 8601"
+        },
+        {
+          "name": "lock_at",
+          "type": "string",
+          "required": false,
+          "description": "Available-until date, ISO 8601. Attempts in progress are submitted then"
+        },
+        {
+          "name": "time_limit",
+          "type": "integer",
+          "required": false,
+          "description": "Minutes, 1-1440; leave out for no limit"
+        },
+        {
+          "name": "allowed_attempts",
+          "type": "integer",
+          "required": false,
+          "description": "-1 for unlimited, or 1-100 (default 1)"
+        },
+        {
+          "name": "scoring_policy",
+          "type": "string",
+          "required": false,
+          "description": "Which score counts, when more than one attempt (default keep_highest)"
+        },
+        {
+          "name": "shuffle_answers",
+          "type": "boolean",
+          "required": false,
+          "description": "Shuffle answer order for each student"
+        },
+        {
+          "name": "shuffle_questions",
+          "type": "boolean",
+          "required": false,
+          "description": "Shuffle question order for each student"
+        },
+        {
+          "name": "one_question_at_a_time",
+          "type": "boolean",
+          "required": false,
+          "description": "Show one question per page"
+        },
+        {
+          "name": "cant_go_back",
+          "type": "boolean",
+          "required": false,
+          "description": "Lock questions after answering (needs one_question_at_a_time)"
+        },
+        {
+          "name": "calculator",
+          "type": "string",
+          "required": false,
+          "description": "On-screen calculator for the whole quiz"
+        },
+        {
+          "name": "access_code",
+          "type": "string",
+          "required": false,
+          "description": "Code students must type to start the quiz"
+        },
+        {
+          "name": "student_results",
+          "type": "object | string",
+          "required": false,
+          "description": "What students see after submitting; default \"all\", correct answers included. Doesn't hide the score in Grades"
+        },
+        {
+          "name": "allow_duplicate_title",
+          "type": "boolean",
+          "required": false,
+          "description": "Create even if a New Quiz with this title exists"
+        }
+      ],
+      "returns": "The new quiz's ID and settings, verified by reading it back",
+      "examples": [
+        "Create a New Quiz called Week 6 Review worth 20 points with a 30 minute limit"
+      ]
+    },
+    {
+      "name": "update_new_quiz",
+      "category": "educator",
+      "description": "Change an unpublished New Quiz's settings, or publish or unpublish it (two-step)",
+      "parameters": [
+        {
+          "name": "course_identifier",
+          "type": "string | integer",
+          "required": true,
+          "description": "Course code or Canvas ID"
+        },
+        {
+          "name": "quiz_id",
+          "type": "string | integer",
+          "required": true,
+          "description": "The New Quiz's ID, which is its assignment ID"
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "required": false,
+          "description": "New title"
+        },
+        {
+          "name": "points_possible",
+          "type": "number",
+          "required": false,
+          "description": "What the quiz is worth in Grades, above 0"
+        },
+        {
+          "name": "instructions",
+          "type": "string",
+          "required": false,
+          "description": "New instructions (HTML); replaces all of them"
+        },
+        {
+          "name": "assignment_group_id",
+          "type": "string | integer",
+          "required": false,
+          "description": "Assignment group"
+        },
+        {
+          "name": "due_at",
+          "type": "string",
+          "required": false,
+          "description": "Due date, ISO 8601; empty string clears it"
+        },
+        {
+          "name": "unlock_at",
+          "type": "string",
+          "required": false,
+          "description": "Available-from date, ISO 8601; empty string clears it"
+        },
+        {
+          "name": "lock_at",
+          "type": "string",
+          "required": false,
+          "description": "Available-until date, ISO 8601; empty string clears it"
+        },
+        {
+          "name": "time_limit",
+          "type": "integer",
+          "required": false,
+          "description": "Minutes, 1-1440; 0 removes the limit"
+        },
+        {
+          "name": "allowed_attempts",
+          "type": "integer",
+          "required": false,
+          "description": "-1 for unlimited, or 1-100"
+        },
+        {
+          "name": "scoring_policy",
+          "type": "string",
+          "required": false,
+          "description": "Which score counts, when more than one attempt"
+        },
+        {
+          "name": "shuffle_answers",
+          "type": "boolean",
+          "required": false,
+          "description": "Shuffle answer order"
+        },
+        {
+          "name": "shuffle_questions",
+          "type": "boolean",
+          "required": false,
+          "description": "Shuffle question order"
+        },
+        {
+          "name": "one_question_at_a_time",
+          "type": "boolean",
+          "required": false,
+          "description": "Show one question per page"
+        },
+        {
+          "name": "cant_go_back",
+          "type": "boolean",
+          "required": false,
+          "description": "Lock questions after answering"
+        },
+        {
+          "name": "calculator",
+          "type": "string",
+          "required": false,
+          "description": "On-screen calculator for the whole quiz"
+        },
+        {
+          "name": "access_code",
+          "type": "string",
+          "required": false,
+          "description": "New access code; empty string removes it"
+        },
+        {
+          "name": "student_results",
+          "type": "object | string",
+          "required": false,
+          "description": "What students see after submitting; \"all\", or the parts to change"
+        },
+        {
+          "name": "published",
+          "type": "boolean",
+          "required": false,
+          "description": "True to publish, False to unpublish; pass it alone"
+        },
+        {
+          "name": "expect_settings_sha256",
+          "type": "string",
+          "required": false,
+          "description": "settings_sha256 when you read the quiz (get_new_quiz prints it); refuse if it changed"
+        },
+        {
+          "name": "confirmation_token",
+          "type": "string",
+          "required": false,
+          "description": "Token from the publish or unpublish preview"
+        }
+      ],
+      "returns": "What changed, with every setting compared before and after; for publishing, a preview with a token first",
+      "examples": [
+        "Give the Week 6 New Quiz two attempts",
+        "Publish the Week 6 New Quiz"
+      ]
+    },
+    {
+      "name": "delete_new_quiz",
+      "category": "educator",
+      "description": "Delete an unpublished New Quiz for good. Two-step, with a JSON backup in the preview",
+      "parameters": [
+        {
+          "name": "course_identifier",
+          "type": "string | integer",
+          "required": true,
+          "description": "Course code or Canvas ID"
+        },
+        {
+          "name": "quiz_id",
+          "type": "string | integer",
+          "required": true,
+          "description": "The New Quiz's ID, which is its assignment ID"
+        },
+        {
+          "name": "require_title_match",
+          "type": "string",
+          "required": false,
+          "description": "Only delete if the quiz title is exactly this"
+        },
+        {
+          "name": "confirmation_token",
+          "type": "string",
+          "required": false,
+          "description": "Token from the preview call; omit to preview"
+        }
+      ],
+      "returns": "Preview with a backup, then confirmation that the course no longer lists the quiz",
+      "examples": [
+        "Delete the draft New Quiz called Test"
+      ]
+    },
+    {
+      "name": "save_new_quiz_question",
+      "category": "educator",
+      "description": "Add a question to an unpublished New Quiz, or replace one (question_id). Types: multiple_choice, multiple_answers, true_false, matching, ordering, numerical, essay",
+      "parameters": [
+        {
+          "name": "course_identifier",
+          "type": "string | integer",
+          "required": true,
+          "description": "Course code or Canvas ID"
+        },
+        {
+          "name": "quiz_id",
+          "type": "string | integer",
+          "required": true,
+          "description": "The New Quiz's ID, which is its assignment ID"
+        },
+        {
+          "name": "question",
+          "type": "object",
+          "required": true,
+          "description": "The complete question, with its answers"
+        },
+        {
+          "name": "question_id",
+          "type": "string | integer",
+          "required": false,
+          "description": "Replace this question; leave out to add one"
+        },
+        {
+          "name": "position",
+          "type": "integer",
+          "required": false,
+          "description": "Place in the quiz, 1 for first; default last, or unchanged"
+        },
+        {
+          "name": "allow_duplicate",
+          "type": "boolean",
+          "required": false,
+          "description": "Add it even if the quiz has the same question already"
+        },
+        {
+          "name": "expect_question_sha256",
+          "type": "string",
+          "required": false,
+          "description": "question_sha256 when you read it; refuse if it changed"
+        }
+      ],
+      "returns": "The question's ID, place and points, verified by reading it back",
+      "examples": [
+        "Add a question to the Week 6 New Quiz: put these sorting steps in order"
+      ]
+    },
+    {
+      "name": "delete_new_quiz_question",
+      "category": "educator",
+      "description": "Delete one question from an unpublished New Quiz. Two-step, with a JSON backup in the preview",
+      "parameters": [
+        {
+          "name": "course_identifier",
+          "type": "string | integer",
+          "required": true,
+          "description": "Course code or Canvas ID"
+        },
+        {
+          "name": "quiz_id",
+          "type": "string | integer",
+          "required": true,
+          "description": "The New Quiz's ID, which is its assignment ID"
+        },
+        {
+          "name": "question_id",
+          "type": "string | integer",
+          "required": true,
+          "description": "Question ID (from get_new_quiz)"
+        },
+        {
+          "name": "confirmation_token",
+          "type": "string",
+          "required": false,
+          "description": "Token from the preview call; omit to preview"
+        }
+      ],
+      "returns": "Preview with the question as a backup, then confirmation that the quiz no longer lists it",
+      "examples": [
+        "Delete question 3 from the Week 6 New Quiz"
+      ]
+    },
+    {
       "name": "list_assignments",
       "category": "educator",
       "description": "List all assignments for a course",
@@ -860,7 +1281,7 @@
     {
       "name": "get_student_submission",
       "category": "educator",
-      "description": "Read one student\u2019s current submission text and visible comments; requires manage_grades and preserves anonymization body redaction",
+      "description": "Read one student’s current submission text and visible comments; requires manage_grades and preserves anonymization body redaction",
       "parameters": [
         {
           "name": "course_identifier",
@@ -883,7 +1304,7 @@
       ],
       "returns": "Bounded, fenced submitted text and visible text comments; no files, URLs, media, history, or private/draft comments",
       "examples": [
-        "Read student 123\u2019s submission for assignment 456 in course 789"
+        "Read student 123’s submission for assignment 456 in course 789"
       ]
     },
     {
@@ -1680,7 +2101,7 @@
           "description": "Only count active enrollments"
         }
       ],
-      "returns": "Yes/no plus minimal enrollment metadata (state, role, matched field) \u2014 never the roster",
+      "returns": "Yes/no plus minimal enrollment metadata (state, role, matched field) — never the roster",
       "notes": "Data-minimizing roster-membership check for external access gating. Requires a teacher-scoped token; a student token yields a clean Canvas 403."
     },
     {
@@ -2174,7 +2595,7 @@
       "examples": [
         "Delete announcements 101, 102, and 103 from BADM 350"
       ],
-      "notes": "Permanent \u2014 Canvas may retain a recycle-bin copy depending on admin settings."
+      "notes": "Permanent — Canvas may retain a recycle-bin copy depending on admin settings."
     },
     {
       "name": "bulk_update_pages",
@@ -2217,7 +2638,7 @@
         "Publish all draft pages in the course",
         "Unpublish these five pages"
       ],
-      "notes": "Settings only \u2014 this tool cannot rename pages or change page content. Use edit_page_content to change a page's body."
+      "notes": "Settings only — this tool cannot rename pages or change page content. Use edit_page_content to change a page's body."
     },
     {
       "name": "create_discussion_topic",
@@ -2512,7 +2933,7 @@
       "examples": [
         "Import these three rubrics from CSV"
       ],
-      "notes": "Uses Canvas's native rubric CSV import endpoint, then polls the import job until it reaches a terminal workflow_state. A ``Rubric Name`` column is REQUIRED \u2014 Canvas rejects the import without it and creates nothing. Required format (repeat the rating triple per rating level; a distinct Rubric Name per row creates multiple rubrics):: Rubric Name,Criteria Name,Criteria Description,Criteria Enable Range,Rating Name,Rating Description,Rating Points     Essay Rubric,Clarity,Is the argument clear,false,Excellent,Very clear,10 Two Canvas behaviours to be aware of: - Imported rubrics land in the ``Draft`` state and are **not** returned   by ``list_rubrics`` / ``GET /courses/:id/rubrics``, though they do   appear on the course Rubrics page. An empty ``list_rubrics`` result is   not evidence the import failed. - ``succeeded_with_errors`` is a terminal state, not a transient one, and   can mean zero rubrics were created."
+      "notes": "Uses Canvas's native rubric CSV import endpoint, then polls the import job until it reaches a terminal workflow_state. A ``Rubric Name`` column is REQUIRED — Canvas rejects the import without it and creates nothing. Required format (repeat the rating triple per rating level; a distinct Rubric Name per row creates multiple rubrics):: Rubric Name,Criteria Name,Criteria Description,Criteria Enable Range,Rating Name,Rating Description,Rating Points     Essay Rubric,Clarity,Is the argument clear,false,Excellent,Very clear,10 Two Canvas behaviours to be aware of: - Imported rubrics land in the ``Draft`` state and are **not** returned   by ``list_rubrics`` / ``GET /courses/:id/rubrics``, though they do   appear on the course Rubrics page. An empty ``list_rubrics`` result is   not evidence the import failed. - ``succeeded_with_errors`` is a terminal state, not a transient one, and   can mean zero rubrics were created."
     },
     {
       "name": "create_student_anonymization_map",
@@ -2565,7 +2986,7 @@
       "examples": [
         "Delete the 'Old Exam Info' announcement, but show me it first"
       ],
-      "notes": "Permanent \u2014 Canvas may retain a recycle-bin copy depending on admin settings."
+      "notes": "Permanent — Canvas may retain a recycle-bin copy depending on admin settings."
     },
     {
       "name": "delete_announcements_by_criteria",
@@ -2601,7 +3022,7 @@
       "examples": [
         "Delete all announcements older than 90 days (preview first)"
       ],
-      "notes": "Permanent \u2014 Canvas may retain a recycle-bin copy depending on admin settings."
+      "notes": "Permanent — Canvas may retain a recycle-bin copy depending on admin settings."
     },
     {
       "name": "delete_module",
@@ -2690,7 +3111,7 @@
           "name": "require_title_match",
           "type": "string",
           "required": false,
-          "description": "Safety check \u2014 only delete if page title matches exactly"
+          "description": "Safety check — only delete if page title matches exactly"
         },
         {
           "name": "confirmation_token",
@@ -2703,7 +3124,7 @@
       "examples": [
         "Delete the outdated 'Fall 2024 Schedule' page"
       ],
-      "notes": "Permanent \u2014 Canvas may retain a recycle-bin copy depending on admin settings."
+      "notes": "Permanent — Canvas may retain a recycle-bin copy depending on admin settings."
     },
     {
       "name": "edit_page_content",
