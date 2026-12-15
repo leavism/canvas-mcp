@@ -11,6 +11,9 @@ the canvas-lms source):
   rebuilds only when the quiz moves INTO the published state. Settings saved
   through the API apply at once; question edits to a published quiz do not
   reach students until the quiz is saved in Canvas.
+- The quiz record has no ``updated_at`` and no flag for unsaved question edits
+  (checked live 2026-12-14), so drift is detected with a hash of the settings
+  (``settings_sha256``) and the snapshot rule is stated, not detected.
 - ``unpublishable`` is false once students have submitted. Canvas then refuses
   to unpublish.
 - Changing a graded quiz (``assignment`` / ``graded_survey``) to
@@ -35,7 +38,6 @@ from mcp.types import ToolAnnotations
 from ..core.cache import get_course_code, resolve_numeric_course_id
 from ..core.client import fetch_all_paginated_results, make_canvas_request
 from ..core.dates import format_date, parse_date
-from ..core.guarded_edit import check_updated_at
 from ..core.html import strip_html_tags
 from ..core.untrusted_content import (
     FENCE_LEAK_ERROR,
@@ -75,6 +77,20 @@ RESULT_VISIBILITY_FIELDS = ("hide_results", "show_correct_answers")
 
 DATE_FIELDS = ("due_at", "unlock_at", "lock_at")
 
+# What settings_sha256 covers. The access code goes in only as set/not set: a
+# plain hash of a short code could be guessed back.
+SETTINGS_FIELDS = (
+    "title", "description", "quiz_type", "assignment_group_id", "time_limit", "shuffle_answers",
+    "hide_results", "show_correct_answers", "allowed_attempts", "scoring_policy",
+    "one_question_at_a_time", "cant_go_back", *DATE_FIELDS, "published", "question_count",
+    "points_possible",
+)
+
+SNAPSHOT_RULE = (
+    "Question edits made while a quiz is published don't reach students until you open it in "
+    "Canvas and click Save. Canvas's API doesn't say whether any are waiting."
+)
+
 
 def _secret_free_value(field: str, value: Any) -> str:
     if field == "access_code":
@@ -99,6 +115,13 @@ def _submissions_label(quiz: dict[str, Any]) -> str:
     if state is None:
         return "unknown (treated as yes)"
     return "yes" if state else "none"
+
+
+def _settings_sha256(quiz: dict[str, Any]) -> str:
+    """Hash of the quiz's settings, so an edit can be refused if they changed."""
+    settings = {field: quiz.get(field) for field in SETTINGS_FIELDS}
+    settings["access_code_set"] = _access_code_label(quiz) == "set"
+    return hashlib.sha256(json.dumps(settings, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def _access_code_label(quiz: dict[str, Any]) -> str:
@@ -238,10 +261,12 @@ def _quiz_settings(
 
 def _same(field: str, sent: Any, got: Any) -> bool:
     """Whether Canvas stored the value that was sent, compared per field type."""
+    if isinstance(sent, bool):
+        return sent == bool(got)
+    if sent is None:
+        return got in (None, "")
     if field in DATE_FIELDS:
-        if sent is None or got is None:
-            return sent is None and got is None
-        return parse_date(str(sent)) == parse_date(str(got))
+        return got is not None and parse_date(str(sent)) == parse_date(str(got))
     if field == "access_code":
         return (sent or None) == (got or None)
     if field in ("title", "description"):
@@ -369,7 +394,8 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         lines = [
             f"Quiz {fence_untrusted_inline(quiz.get('title', ''), 'quiz title')} in {course_display}",
             *_quiz_summary(quiz),
-            f"  Unsaved changes students can't see yet: {'yes' if quiz.get('unpublished_changes') else 'no'}",
+            f"  settings_sha256: {_settings_sha256(quiz)}",
+            *([f"  Note: {SNAPSHOT_RULE}"] if quiz.get("published") else []),
             "",
             f"{len(questions)} question(s):",
         ]
@@ -588,7 +614,7 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         lock_at: str | None = None,
         access_code: str | None = None,
         published: bool | None = None,
-        expect_updated_at: str | None = None,
+        expect_settings_sha256: str | None = None,
         confirmation_token: str | None = None,
     ) -> str:
         """Change a Classic quiz's settings, or publish or unpublish it.
@@ -622,7 +648,7 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
             lock_at: Available-until date, ISO 8601; empty string clears it
             access_code: New access code; empty string removes it
             published: True to publish, False to unpublish
-            expect_updated_at: The quiz's updated_at when you read it; refuse if it changed
+            expect_settings_sha256: settings_sha256 when you read the quiz (list_quiz_questions prints it); refuse if it changed
             confirmation_token: Token from the preview, when one was required
         """
         if id_error := numeric_id_error(quiz_id=quiz_id):
@@ -649,10 +675,13 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         current = await fetch_quiz(course_id, quiz_id)
         if isinstance(current, str):
             return current
-        if expect_updated_at is not None:
-            drift = check_updated_at(current, expect_updated_at, "quiz")
-            if drift:
-                return drift
+        settings_hash = _settings_sha256(current)
+        if expect_settings_sha256 is not None and expect_settings_sha256.strip().lower() != settings_hash:
+            return (
+                "❌ The quiz's settings changed since they were read. Nothing was written.\n"
+                f"  Current settings_sha256: {settings_hash}\n"
+                "Read the quiz again (list_quiz_questions), then retry."
+            )
 
         submissions = _has_submissions(current)
         if published is False and current.get("published") and submissions is True:
@@ -679,7 +708,7 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         shown_title = fence_untrusted_inline(current.get("title", ""), "quiz title")
         if risks:
             fingerprint = _UPDATE_QUIZ_GUARD.fingerprint(
-                "update_quiz", str(course_id), str(quiz_id), str(current.get("updated_at")),
+                "update_quiz", str(course_id), str(quiz_id), settings_hash, str(submissions),
                 *(f"{k}={_fingerprint_value(k, v)}" for k, v in sorted(fields.items())),
             )
             if not confirmation_token:
@@ -733,11 +762,7 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         ]
         if published is True and not current.get("published"):
             lines.append("  Students can now see the quiz (subject to its availability dates).")
-        if stored.get("unpublished_changes"):
-            lines.append(
-                "  ⚠️  The quiz has question edits students can't see yet. Open it in Canvas and click "
-                "Save to make them live."
-            )
+        lines.append(f"  settings_sha256: {_settings_sha256(stored)}")
         if stored.get("html_url"):
             lines.append(f"  URL: {stored['html_url']}")
         lines.append("  Verified by reading the quiz back from Canvas.")
@@ -784,8 +809,7 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         course_display = await _course_label(course_id, course_identifier)
         fingerprint = _DELETE_QUIZ_GUARD.fingerprint(
             "delete_quiz_with_confirmation", str(course_id), str(quiz_id), title,
-            str(quiz.get("updated_at")), str(quiz.get("published")),
-            str(quiz.get("question_count")), str(_has_submissions(quiz)),
+            _settings_sha256(quiz), str(_has_submissions(quiz)),
         )
         if not confirmation_token:
             lines = [

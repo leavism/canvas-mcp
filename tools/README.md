@@ -1019,10 +1019,10 @@ Delete an assignment. **Permanent, and it takes every submission and grade with 
 
 Educator tools for Canvas **Classic Quizzes** (`tools/quizzes.py`). New Quizzes are not covered. None of these tools read quiz submissions or student answers. The access code is never shown back: results only say whether one is set.
 
-Canvas gives students a copy of a quiz that it builds when the quiz is published. Settings changed here apply at once. Question edits on an already-published quiz don't reach students until the quiz is saved in Canvas; the tools say so when Canvas reports unsaved changes.
+Canvas gives students a copy of a quiz that it builds when the quiz is published. Settings changed here apply at once. Question edits on an already-published quiz don't reach students until the quiz is saved in Canvas. Canvas's API doesn't report whether any are waiting, so the tools state the rule for published quizzes.
 
 #### `list_quiz_questions`
-List a Classic quiz's questions: ID, position, type, points, group and a short text preview. Read-only; needs edit rights on the quiz.
+List a Classic quiz's questions: ID, position, type, points, group and a short text preview, plus the quiz's `settings_sha256`. Read-only; needs edit rights on the quiz.
 
 **Parameters:** `course_identifier`, `quiz_id`
 
@@ -1039,7 +1039,7 @@ Create a Classic quiz. **Always unpublished**; publish it with `update_quiz`. No
 **Example:** "Create a practice quiz called Week 5 Review with a 20 minute limit"
 
 #### `update_quiz`
-Change a Classic quiz's settings, or publish/unpublish it. Only the fields you pass change. `time_limit=0` removes the limit, an empty date clears it, and an empty `access_code` removes the code. Students are not notified (`notify_of_update` is always false). Optional `expect_updated_at` refuses the edit if the quiz changed since you read it. Verified by reading the quiz back.
+Change a Classic quiz's settings, or publish/unpublish it. Only the fields you pass change. `time_limit=0` removes the limit, an empty date clears it, and an empty `access_code` removes the code. Students are not notified (`notify_of_update` is always false). Canvas gives quizzes no `updated_at`, so optional `expect_settings_sha256` (from `list_quiz_questions`) refuses the edit if the settings changed since you read them. Verified by reading the quiz back.
 
 Two cases are two-step (preview, then `confirmation_token`): changing a graded quiz to `practice_quiz` or `survey` (Canvas deletes its assignment and every submission and grade in it), and changing `hide_results` or `show_correct_answers` once students may have submitted. Unpublishing a quiz students have submitted is refused, as Canvas refuses it.
 

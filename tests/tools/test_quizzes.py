@@ -3,7 +3,8 @@
 Canvas behaviour the fake below models, from the Quizzes API docs and the
 canvas-lms source:
 POST/PUT bodies are ``{"quiz": {...}}``; ``unpublishable`` is false once
-students have submitted; a deleted quiz reads back as 404; ``hide_results``
+students have submitted; the quiz record has NO ``updated_at`` and no
+unsaved-changes flag (checked live 2026-12-14); a deleted quiz reads back as 404; ``hide_results``
 "never" is stored as null. The fake records every request so tests can assert
 what was and was not sent, independently of the tool's own output.
 """
@@ -69,10 +70,10 @@ def quiz_record(**overrides: Any) -> dict[str, Any]:
         "access_code": None,
         "published": False,
         "unpublishable": True,
-        "unpublished_changes": False,
+        "can_unpublish": True,
         "question_count": 3,
         "points_possible": 6.0,
-        "updated_at": "2026-12-14T20:00:00Z",
+        "version_number": 4,
         "html_url": f"https://canvas.example/courses/{COURSE}/quizzes/501",
     }
     quiz.update(overrides)
@@ -120,7 +121,7 @@ class FakeCanvas:
             return copy.deepcopy(quiz)
         if method == "put":
             self._apply(quiz, data["quiz"])
-            quiz["updated_at"] = "2026-12-14T21:00:00Z"
+            quiz["version_number"] += 1
             return copy.deepcopy(quiz)
         if method == "delete":
             del self.quizzes[quiz_id]
@@ -357,11 +358,27 @@ async def test_unpublish_refused_once_students_submitted(tools, canvas):
 
 
 @pytest.mark.asyncio
-async def test_expect_updated_at_refuses_drift(tools, canvas):
-    result = await tools["update_quiz"](COURSE, 501, title="x", expect_updated_at="2026-12-01T00:00:00Z")
-    assert "changed since it was read" in result and canvas.writes() == []
-    ok = await tools["update_quiz"](COURSE, 501, title="x", expect_updated_at="2026-12-14T20:00:00Z")
+async def test_expect_settings_sha256_refuses_drift(tools, canvas):
+    canvas.questions = QUESTIONS
+    listing = await tools["list_quiz_questions"](COURSE, 501)
+    sha = re.search(r"settings_sha256: ([0-9a-f]{64})", listing).group(1)
+
+    canvas.quizzes[501]["time_limit"] = 45  # someone edits the quiz in Canvas
+    refused = await tools["update_quiz"](COURSE, 501, title="x", expect_settings_sha256=sha)
+    assert "changed since they were read" in refused and canvas.writes() == []
+
+    canvas.quizzes[501]["time_limit"] = None
+    ok = await tools["update_quiz"](COURSE, 501, title="x", expect_settings_sha256=sha)
     assert "✅" in ok
+
+
+@pytest.mark.asyncio
+async def test_settings_hash_does_not_reveal_the_access_code(tools, canvas):
+    from canvas_mcp.tools.quizzes import _settings_sha256
+
+    one = quiz_record(access_code="aaa")
+    two = quiz_record(access_code="bbb")
+    assert _settings_sha256(one) == _settings_sha256(two) != _settings_sha256(quiz_record())
 
 
 @pytest.mark.asyncio
@@ -407,10 +424,21 @@ async def test_result_visibility_change_after_submissions_needs_token(tools, can
 
 
 @pytest.mark.asyncio
-async def test_update_reports_unsaved_question_edits(tools, canvas):
-    canvas.quizzes[501].update(published=True, unpublished_changes=True)
-    result = await tools["update_quiz"](COURSE, 501, title="x")
-    assert "click Save" in result
+async def test_published_quiz_states_the_save_rule_without_claiming_to_detect_it(tools, canvas):
+    canvas.questions = QUESTIONS
+    draft = await tools["list_quiz_questions"](COURSE, 501)
+    canvas.quizzes[501]["published"] = True
+    live = await tools["list_quiz_questions"](COURSE, 501)
+    assert "click Save" not in draft and "click Save" in live
+    assert "doesn't say whether" in live
+
+
+@pytest.mark.asyncio
+async def test_update_token_dies_if_quiz_changed(tools, canvas):
+    preview = await tools["update_quiz"](COURSE, 501, quiz_type="survey")
+    canvas.quizzes[501]["points_possible"] = 60.0
+    result = await tools["update_quiz"](COURSE, 501, quiz_type="survey", confirmation_token=token_from(preview))
+    assert "❌" in result and canvas.writes() == []
 
 
 @pytest.mark.asyncio

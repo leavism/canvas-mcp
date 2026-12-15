@@ -320,7 +320,7 @@
           "description": "Classic quiz ID (from list_quizzes)"
         }
       ],
-      "returns": "Quiz summary (status, question count, points, whether question edits are unsaved) and one line per question; author text is fenced as untrusted",
+      "returns": "Quiz summary (status, question count, points, settings_sha256 for drift checks) and one line per question; author text is fenced as untrusted",
       "examples": [
         "What questions are in Quiz 3?"
       ]
@@ -593,10 +593,10 @@
           "description": "True to publish, False to unpublish"
         },
         {
-          "name": "expect_updated_at",
+          "name": "expect_settings_sha256",
           "type": "string",
           "required": false,
-          "description": "The quiz's updated_at when you read it; refuse if it changed"
+          "description": "settings_sha256 when you read the quiz (list_quiz_questions prints it); refuse if it changed"
         },
         {
           "name": "confirmation_token",
@@ -605,7 +605,7 @@
           "description": "Token from the preview, when one was required"
         }
       ],
-      "returns": "Changed fields and the quiz's state, verified by reading it back; warns when question edits still need Save in Canvas. Never echoes the access code",
+      "returns": "Changed fields, the quiz's state and its new settings_sha256, verified by reading it back. Never echoes the access code",
       "examples": [
         "Publish Quiz 3",
         "Move the Week 5 quiz due date to Friday 11:59pm"
