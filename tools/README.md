@@ -1088,7 +1088,7 @@ Educator tools for Canvas **New Quizzes** (`tools/new_quizzes.py`, `tools/new_qu
 
 How New Quizzes differ from Classic, and what the tools do about it:
 
-- **No Save step.** An edit to a published quiz reaches students at once, so settings and questions change only while the quiz is unpublished and nobody has submitted. To change the dates of a published one, use `update_assignment`.
+- **No Save step.** An edit to a published quiz reaches students at once, so settings and questions change only while the quiz is unpublished and nobody has submitted. To move the dates of a published one, use `update_assignment`; only Canvas can remove one.
 - **Canvas can't show attempts in progress**, or scores that haven't reached it. Before unpublishing or deleting, check the quiz's Moderate page.
 - **Deleting is permanent** as far as these tools know. Previews include a JSON backup.
 - **The quiz's points and its questions' points are separate.** Canvas scales each score to the quiz's points. Results show both.

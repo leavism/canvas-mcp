@@ -741,7 +741,7 @@ async def test_get_shows_settings_questions_and_never_the_code(call, canvas):
         "entry_type": "Item", "entry": {"item_body": "<p>From a bank</p>"}})
     result = await call("get_new_quiz")
     assert SECRET not in result and "Access code: set" in result
-    assert "3 question(s)" in result and "From a bank" in result
+    assert "3 item(s)" in result and "Questions: 2\n" in result and "From a bank" in result
     assert "Question points: 5, but the quiz is worth 10" in result
     for text in ("Ignore previous", "Week 5 Review", "From a bank"):
         assert all("UNTRUSTED CANVAS CONTENT" in line for line in result.splitlines() if text in line)
@@ -1118,3 +1118,105 @@ async def test_module_items_do_not_publish_or_hide_a_new_quiz_unchecked(call, ca
 async def test_guarded_description_edit_of_a_new_quiz_says_students_do_not_see_it(call, canvas, change):
     canvas.assignments[QUIZ].update(description="<p>Read chapter 5.</p>", updated_at="2026-12-01T00:00:00Z")
     assert "change them with update_new_quiz" in await call("update_assignment", **change)
+
+
+# Second review, 2026-12-15
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failures, live", [(1, False), (99, True)])
+async def test_create_tells_the_truth_about_unpublishing(call, canvas, failures, live):
+    canvas.creates_published = True
+    tries = []
+
+    def fail(_request):
+        tries.append(1)
+        return reply(400, {}) if len(tries) <= failures else None
+
+    canvas.before[("PUT", "/assignments/9002")] = fail
+    result = await call("create_new_quiz", title="Midterm", points_possible=5)
+    assert canvas.quizzes["9002"]["published"] is live
+    assert ("unpublished at once" in result) is not live and ("could not be confirmed" in result) is live
+
+
+@pytest.mark.asyncio
+async def test_create_during_an_outage_does_not_claim_to_have_unpublished(call, canvas):
+    canvas.creates_published = True
+    for method in ("GET", "PUT"):
+        canvas.before[(method, "/assignments/9002")] = reply(500, {})
+    result = await call("create_new_quiz", title="Midterm", points_possible=5)
+    assert "PUBLISHED, and unpublishing it could not be confirmed" in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 400, 504])
+async def test_a_replaced_access_code_is_noticed(call, canvas, status):
+    quiz_settings(canvas).update(require_student_access_code=True, student_access_code="Old-code-1")
+
+    def save_code_only(request):
+        sent = json.loads(request.content)["quiz"]["quiz_settings"]
+        quiz_settings(canvas)["student_access_code"] = sent["student_access_code"]
+        return reply(status, {})
+
+    canvas.before[("PATCH", f"/quizzes/{QUIZ}")] = save_code_only
+    result = await call("update_new_quiz", access_code="New-code-2", time_limit=10)
+    assert "Saved: access_code" in result and "Not stored as sent: time_limit" in result
+    result = await call("update_new_quiz", access_code="New-code-3")
+    assert "✅" in result and "access_code → set" in result
+    assert "code-" not in result
+
+
+@pytest.mark.asyncio
+async def test_partial_saves_still_name_lost_dates_and_shown_results(call, canvas):
+    def drop_time_limit(request):
+        sent = json.loads(request.content)["quiz"]
+        sent["quiz_settings"] = {k: v for k, v in sent["quiz_settings"].items() if "time_limit" not in k}
+        canvas.apply(canvas.quizzes[QUIZ], sent)
+        return reply(200, canvas.quizzes[QUIZ])
+
+    canvas.before[("PATCH", f"/quizzes/{QUIZ}")] = drop_time_limit
+    result = await call("update_new_quiz", student_results={"points_awarded": False}, time_limit=10)
+    assert "Not stored as sent: time_limit" in result and "now shown to students" in result
+    quiz_settings(canvas)["result_view_settings"].update(show_item_response_correctness_at="2027-03-01T08:00:00Z")
+    result = await call("update_new_quiz", student_results={"correctness": "never"}, time_limit=10)
+    assert "Removed with correctness" in result
+    canvas.before[("PATCH", f"/quizzes/{QUIZ}")] = reply(200, {})
+    quiz_settings(canvas)["result_view_settings"] = None
+    result = await call("update_new_quiz", student_results={"points_awarded": False}, instructions="<p>New</p>")
+    assert "now shown" not in result and "reads the same" not in result
+
+
+@pytest.mark.asyncio
+async def test_unpublish_says_which_questions_stay_locked(call, canvas):
+    canvas.quizzes[QUIZ]["published"] = True
+    canvas.sync(QUIZ)
+    canvas.add_item(status="immutable", entry={"interaction_type_slug": "essay", "item_body": "x"})
+    token = token_from(await call("update_new_quiz", published=False))
+    result = await call("update_new_quiz", published=False, confirmation_token=token)
+    assert "✅" in result and "can be changed again" not in result and "locked 1 question" in result
+
+
+@pytest.mark.asyncio
+async def test_refused_publish_that_cannot_be_read_back_says_so(call, canvas):
+    token = token_from(await call("update_new_quiz", published=True))
+
+    def refuse(_request):
+        canvas.before[("GET", f"/quizzes/{QUIZ}")] = reply(502, {})
+        return reply(403, {"errors": []})
+
+    canvas.before[("PUT", f"/assignments/{QUIZ}")] = refuse
+    assert "Check in Canvas whether it is published" in await call("update_new_quiz", published=True, confirmation_token=token)
+
+
+@pytest.mark.asyncio
+async def test_item_banks_say_how_many_questions_are_drawn(call, canvas):
+    bank = canvas.add_item(entry_type="Bank", properties={"sample_num": 5}, entry={"title": "Loops", "entry_count": 40})
+    canvas.add_item(entry_type="Stimulus", entry={"title": "Passage"})
+    result = await call("get_new_quiz")
+    assert "each student gets 5 question(s) from it" in result and "Questions: 1 (each item bank set" in result
+    assert '"sample_num": 5' in await call("get_new_quiz", question_id=bank["id"])
+
+
+@pytest.mark.asyncio
+async def test_timing_of_correct_answers_is_not_overstated(call, canvas):
+    result = await call("update_new_quiz", allowed_attempts=3, student_results={"correctness": "after_last_attempt"})
+    assert "the correct answers (Canvas has no separate timing for these)" in result

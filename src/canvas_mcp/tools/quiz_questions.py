@@ -246,8 +246,9 @@ def register_educator_quiz_question_tools(mcp: FastMCP) -> None:
             for other in existing:
                 if other.get("question_type") == payload["question_type"] and visible(other.get("question_text")) == text:
                     return (
-                        f"❌ The quiz already has this question (question ID {other.get('id')}). Nothing was "
-                        "created. Update that question, or pass allow_duplicate=True."
+                        f"❌ The quiz already has a question of this type with the same text (question ID {other.get('id')}). "
+                        "Nothing was created. The answers were not compared: if yours is a different question, pass "
+                        "allow_duplicate=True. To change the existing one, use update_quiz_question."
                     )
 
         response = await make_canvas_request(

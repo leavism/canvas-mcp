@@ -9,8 +9,12 @@ once. Every write is checked by listing the quiz's questions again: the API
 stores many wrong shapes without an error.
 """
 
+import asyncio
+import functools
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
+from weakref import WeakKeyDictionary
 
 from fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -60,6 +64,22 @@ _DELETE_NEW_QUESTION_GUARD = ConfirmationGuard(nothing_done="Nothing was deleted
 
 Position = Annotated[int, Field(ge=1, le=1000)]
 
+_WRITE_LOCKS: "WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = WeakKeyDictionary()
+
+
+def _one_at_a_time(tool: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str]]:
+    """Run question writes one after another.
+
+    A new question's place comes from a list read first. Calls sent at the same
+    time would all read the same list, and the quiz would end up reversed.
+    """
+    @functools.wraps(tool)
+    async def wrapper(*args: Any, **kwargs: Any) -> str:
+        async with _WRITE_LOCKS.setdefault(asyncio.get_running_loop(), asyncio.Lock()):
+            return await tool(*args, **kwargs)
+
+    return wrapper
+
 
 def _position_for(place: int, items: list[dict[str, Any]]) -> int:
     """Canvas's position number for the Nth place; its numbers can have gaps after a delete."""
@@ -99,6 +119,7 @@ def register_new_quiz_question_tools(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=False))
     @validate_params
+    @_one_at_a_time
     async def save_new_quiz_question(
         course_identifier: str | int,
         quiz_id: str | int,
@@ -113,7 +134,7 @@ def register_new_quiz_question_tools(mcp: FastMCP) -> None:
         Set question.question_type first; it decides the other fields:
         multiple_choice, multiple_answers, true_false, matching, ordering,
         numerical or essay. For several questions call this once per question,
-        in order. Without question_id it refuses a question whose type and text
+        in order, and wait for each result before the next. Without question_id it refuses a question whose type and text
         the quiz already has.
 
         To replace: read it with get_new_quiz (question_id) and send the whole
@@ -184,8 +205,9 @@ def register_new_quiz_question_tools(mcp: FastMCP) -> None:
             for other in items:
                 if question_type(other) == question.question_type and item_view(other)["question_text"] == wanted["question_text"]:
                     return (
-                        f"❌ The quiz already has this question (question ID {other.get('id')}). Nothing was written. "
-                        "Pass question_id to replace it, or allow_duplicate=True."
+                        f"❌ The quiz already has a question of this type with the same text (question ID {other.get('id')}). "
+                        "Nothing was written. The answers were not compared: if yours is a different question, pass "
+                        "allow_duplicate=True. question_id would overwrite the existing one."
                     )
 
         path = f"/courses/{opened.course_id}/quizzes/{quiz_id}/items"
@@ -241,6 +263,7 @@ def register_new_quiz_question_tools(mcp: FastMCP) -> None:
 
     @mcp.tool(annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=True))
     @validate_params
+    @_one_at_a_time
     async def delete_new_quiz_question(
         course_identifier: str | int,
         quiz_id: str | int,

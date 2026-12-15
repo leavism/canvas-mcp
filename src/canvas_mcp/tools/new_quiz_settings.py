@@ -153,6 +153,8 @@ def results_text(view: dict[str, Any] | None) -> str:
         label + (f" ({str(view[part]).replace('_', ' ')})" if view[part] not in (True, "always") else "")
         for part, label in _RESULT_LABELS.items() if view[part] not in _HIDDEN
     ]
+    if view["correct_answers"] and (view["correctness"] != "always" or any(d in view for d in _RESULT_DATES["correctness"])):
+        shown[-1] += " (Canvas has no separate timing for these)"  # whether they wait too isn't documented
     hidden = [label for part, label in _RESULT_LABELS.items() if view[part] in _HIDDEN]
     dates = [f"{name} {format_date(view[name])}" for names in _RESULT_DATES.values() for name in names if name in view]
     return (", ".join(shown) or "nothing") + (f"; hidden: {', '.join(hidden)}" if hidden else "") + "".join(
@@ -348,6 +350,12 @@ def plan_settings(given: Settings, quiz: dict[str, Any] | None) -> tuple[dict[st
             )
         payload["quiz_settings"] = sent
     return payload, expected, None
+
+
+def code_in_force(quiz: dict[str, Any]) -> Any:
+    """The code students must type now, or None. Only for comparing: never print or hash it."""
+    raw = _dict(quiz.get("quiz_settings"))
+    return raw.get("student_access_code") if raw.get("require_student_access_code") else None
 
 
 def code_problem(given: Settings, quiz: dict[str, Any]) -> list[str]:

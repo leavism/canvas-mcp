@@ -47,6 +47,7 @@ from ..core.new_quiz_schema import (
     word_limits,
 )
 from ..core.quiz_question_schema import plain
+from ..core.tool_results import FULL_CONTENT_TOOL_META
 from ..core.untrusted_content import (
     fence_untrusted,
     fence_untrusted_inline,
@@ -67,6 +68,7 @@ from .new_quiz_settings import (
     Settings,
     StudentResults,
     _utc,
+    code_in_force,
     code_problem,
     input_error,
     lost_dates,
@@ -237,13 +239,14 @@ def write_refusal(opened: OpenQuiz) -> str | None:
         return refusal
     if opened.submissions:
         return (
-            "❌ Students have already submitted this quiz, so these tools won't change it. Change it in Canvas. For "
-            "dates, use update_assignment. Nothing was written."
+            "❌ Students have already submitted this quiz, so these tools won't change it. Change it in Canvas. "
+            "update_assignment can move its dates, but only Canvas can remove one. Nothing was written."
         )
     if opened.published:
         return (
             "❌ This quiz is published, and an edit would reach students at once. If nobody has started it, unpublish "
-            "it first (update_new_quiz with published=False). For dates, use update_assignment. Nothing was written."
+            "it first (update_new_quiz with published=False). update_assignment can move its dates, but only Canvas can "
+            "remove one. Nothing was written."
         )
     return None
 
@@ -278,7 +281,9 @@ def quiz_lines(opened: OpenQuiz, items: list[dict[str, Any]] | None = None) -> l
         f"  Points: {quiz.get('points_possible')}",
     ]
     if items is not None:
-        lines += [f"  Questions: {len(items)}", f"  Question points: {points_text(quiz, items)}"]
+        count = sum(i.get("entry_type") != "Stimulus" for i in items)
+        banks = " (each item bank set counted once)" if any(i.get("entry_type") == "Bank" for i in items) else ""
+        lines += [f"  Questions: {count}{banks}", f"  Question points: {points_text(quiz, items)}"]
     lines += [
         f"  {label}: {format_date(quiz.get(field))}"
         for field, label in (("due_at", "Due"), ("unlock_at", "Available from"), ("lock_at", "Until"))
@@ -318,8 +323,13 @@ def stem_preview(item: dict[str, Any]) -> str:
 def item_line(number: int, item: dict[str, Any]) -> list[str]:
     locked = ", locked by Canvas" if item.get("status") == "immutable" else ""
     attached = f", under stimulus {item['stimulus_quiz_entry_id']}" if item.get("stimulus_quiz_entry_id") else ""
+    drawn = ""
+    if item.get("entry_type") == "Bank" and "sample_num" in _dict(item.get("properties")):
+        number_drawn = item["properties"]["sample_num"]
+        drawn = f", each student gets {number_drawn} question(s) from it" if number_drawn else ", every question in the bank"
     return [
-        f"- {number}. Question {item.get('id')} ({question_type(item)}, {item.get('points_possible')} pts{attached}{locked})",
+        f"- {number}. Question {item.get('id')} "
+        f"({question_type(item)}, {item.get('points_possible')} pts{drawn}{attached}{locked})",
         f"    Text: {stem_preview(item)}",
     ]
 
@@ -338,7 +348,7 @@ def locked_questions(items: list[dict[str, Any]]) -> int:
     return sum(i.get("status") == "immutable" for i in items)
 
 
-def question_detail(item: dict[str, Any]) -> list[str]:
+def question_detail(item: dict[str, Any], items: list[dict[str, Any]]) -> list[str]:
     """One question in full, in the terms save_new_quiz_question takes."""
     entry, kind = _dict(item.get("entry")), question_type(item)
     scoring, value = _dict(entry.get("scoring_data")), _dict(entry.get("scoring_data")).get("value")
@@ -347,7 +357,7 @@ def question_detail(item: dict[str, Any]) -> list[str]:
         f"Question {item.get('id')}",
         f"  Type: {kind}",
         f"  Points: {item.get('points_possible')}",
-        f"  Position: {item.get('position')}",
+        f"  Place: {items.index(item) + 1} of {len(items)}",
     ]
     if item.get("status") == "immutable":
         lines.append("  Locked by Canvas, usually because a student has answered it.")
@@ -415,7 +425,8 @@ def question_detail(item: dict[str, Any]) -> list[str]:
     else:
         lines += [
             "  These tools can't edit this type. As Canvas stores it:",
-            fence_untrusted(json.dumps(entry, ensure_ascii=False), "quiz question"),
+            fence_untrusted(
+                json.dumps({"properties": item.get("properties"), "entry": entry}, ensure_ascii=False), "quiz question"),
         ]
     return lines
 
@@ -449,8 +460,10 @@ def quiz_backup(opened: OpenQuiz, items: list[dict[str, Any]]) -> str:
 # Tools
 # ---------------------------------------------------------------------------
 
-PUBLISHED_NOTICE = (
-    "Canvas created it published, so it was unpublished at once. Students may have been notified."
+PUBLISHED_NOTICE = "Canvas created it published, so it was unpublished at once. Students may have been notified."
+STILL_PUBLISHED_NOTICE = (
+    "Canvas created it PUBLISHED, and unpublishing it could not be confirmed. Unpublish it in Canvas now. Students may "
+    "have been notified."
 )
 
 
@@ -493,7 +506,7 @@ def register_educator_new_quiz_tools(mcp: FastMCP) -> None:
             item = next((i for i in items if str(i.get("id")) == str(int(question_id))), None)
             if item is None:
                 return f"Error: New Quiz {quiz_id} has no question with ID {question_id}."
-            return "\n".join([*question_detail(item), f"  question_sha256: {item_sha256(item)}"])
+            return "\n".join([*question_detail(item, items), f"  question_sha256: {item_sha256(item)}"])
 
         lines = [
             f"New Quiz {opened.title} in {opened.course}",
@@ -505,7 +518,7 @@ def register_educator_new_quiz_tools(mcp: FastMCP) -> None:
             lines.append(f"  URL: {opened.assignment['html_url']}")
         if opened.quiz.get("instructions"):
             lines += ["  Instructions (HTML):", fence_untrusted(opened.quiz["instructions"], "quiz instructions")]
-        lines += ["", f"{len(items)} question(s):"]
+        lines += ["", f"{len(items)} item(s):"]
         for number, item in enumerate(items, start=1):
             lines += item_line(number, item)
         return "\n".join(lines)
@@ -619,8 +632,9 @@ def register_educator_new_quiz_tools(mcp: FastMCP) -> None:
         notice = None
         if response.get("published"):
             # The default isn't documented; a quiz with no questions must not stay visible.
-            await _set_published(course_id, quiz_id, False)
-            notice = PUBLISHED_NOTICE
+            hidden = await _set_published(course_id, quiz_id, False)
+            done = isinstance(hidden, dict) and hidden.get("published") is False
+            notice = PUBLISHED_NOTICE if done else STILL_PUBLISHED_NOTICE
         created = await open_new_quiz(course_id, quiz_id)
         if isinstance(created, str):
             return unconfirmed_write_warning(
@@ -630,9 +644,9 @@ def register_educator_new_quiz_tools(mcp: FastMCP) -> None:
                 "Canvas created the quiz but it could not be read back. Check in Canvas that it is there and unpublished.",
             )
         again_needed = False
-        if created.published and not notice:
+        if created.published:
             await _set_published(course_id, quiz_id, False)
-            notice, again_needed = PUBLISHED_NOTICE, True
+            notice, again_needed = STILL_PUBLISHED_NOTICE, True
         if "assignment_group_id" in expected and settings_view(created.quiz)["assignment_group_id"] != expected["assignment_group_id"]:
             # Canvas has been seen to ignore the group on create but not on update.
             await make_canvas_request(
@@ -648,6 +662,8 @@ def register_educator_new_quiz_tools(mcp: FastMCP) -> None:
                     "The quiz exists but could not be read again. Check in Canvas that it is unpublished.",
                 )
             created = again
+        if notice:
+            notice = STILL_PUBLISHED_NOTICE if created.published else PUBLISHED_NOTICE
         stored = settings_view(created.quiz)
         wrong = [k for k, v in expected.items() if stored.get(k) != v]
         if "access_code" not in wrong:
@@ -700,7 +716,7 @@ def register_educator_new_quiz_tools(mcp: FastMCP) -> None:
 
         Settings: only the arguments you pass change, and only while the quiz
         is unpublished, because an edit to a published New Quiz reaches students
-        at once. To change the dates of a published one, use update_assignment.
+        at once. To move the dates of a published one, use update_assignment.
 
         Publishing: pass published alone. It takes two calls (preview, then the
         token). Publishing can notify students. Unpublishing is refused once
@@ -790,34 +806,38 @@ def register_educator_new_quiz_tools(mcp: FastMCP) -> None:
         wrong = [k for k, v in expected.items() if stored[k] != v]
         if "access_code" not in wrong:
             wrong += code_problem(given, after.quiz)
-        side_effects = [k for k, v in before.items() if k not in expected and stored[k] != v]
         changed = [k for k, v in stored.items() if v != before[k]]
+        if "access_code" not in changed and code_in_force(opened.quiz) != code_in_force(after.quiz):
+            changed.append("access_code")  # the view only says whether one is set
+        side_effects = [k for k in changed if k not in expected]
         # settings_view compares what a reader sees; this catches bold, links' markup and spacing.
         html_before, html_after = opened.quiz.get("instructions") or "", after.quiz.get("instructions") or ""
         reformatted = "instructions" not in changed and html_before != html_after
         if failed and not changed and not reformatted and after.published == opened.published:
             return write_failure("updating the New Quiz", "the quiz update", response, facts, secrets=secrets)
+        notes = lost_dates(before["student_results"], stored["student_results"])
+        if (
+            instructions and "instructions" not in wrong and html_before == html_after
+            and clean_html(instructions) != html_after
+        ):
+            notes.append("  Canvas kept its own HTML for the instructions. It reads the same but is formatted differently from yours.")
+        if before["student_results"] is None and stored["student_results"] and isinstance(student_results, StudentResults):
+            notes.append("  Canvas had no result settings stored, so the parts you didn't pass are now shown to students.")
         if wrong or side_effects or after.published != opened.published:
+            not_saved = {name.split(" (")[0] for name in wrong}
             return unconfirmed_write_warning(
                 "the quiz update",
                 {**facts,
                  "Not stored as sent": ", ".join(wrong) or None,
                  "Changed without being asked to": ", ".join(side_effects) or None,
-                 "Saved": ", ".join([k for k in changed if k in expected and k not in wrong]
+                 "Saved": ", ".join([k for k in changed if k in expected and k not in not_saved]
                                     + ["instructions (formatting or spacing only)"] * reformatted) or None,
                  "Status": "⚠️ the quiz is now published" if after.published else None},
                 "Open the quiz's settings in Canvas and check them before retrying.",
-            )
+            ) + "\n".join(notes)
         names = [f"{k} → {setting_text(k, stored[k])}" if k not in ("title", "instructions") else k for k in changed]
-        if given.access_code and "access_code" not in changed:
-            names.append("access_code → set")
         if reformatted:
             names.append("instructions (formatting or spacing only)")
-        notes = lost_dates(before["student_results"], stored["student_results"])
-        if instructions and html_before == html_after and clean_html(instructions) != html_after:
-            notes.append("  Canvas kept its own HTML for the instructions. It reads the same but is formatted differently from yours.")
-        if before["student_results"] is None and isinstance(student_results, StudentResults):
-            notes.append("  Canvas had no result settings stored, so the parts you didn't pass are now shown to students.")
         return "\n".join([
             f"✅ Updated New Quiz {after.title} in {after.course} (unpublished).",
             *quiz_lines(after),
@@ -885,7 +905,9 @@ def register_educator_new_quiz_tools(mcp: FastMCP) -> None:
         after = await reopen(opened)
         if isinstance(after, str):
             if failed:
-                return write_failure(f"{word}ing the New Quiz", f"the {word} request", response, facts)
+                return write_failure(f"{word}ing the New Quiz", f"the {word} request", response, facts) + (
+                    "\n  The quiz could not be read back. Check in Canvas whether it is published."
+                )
             return unconfirmed_write_warning(
                 f"the {word} request", {**facts, "Reason": after},
                 "Canvas accepted it but the quiz could not be read back. Check its status in Canvas.",
@@ -902,11 +924,18 @@ def register_educator_new_quiz_tools(mcp: FastMCP) -> None:
         lines = [f"✅ {word.capitalize()}ed New Quiz {after.title} in {after.course}.", *quiz_lines(after, items)]
         if published:
             lines.append("  Students can now see the quiz, within its dates. Canvas may also have notified them.")
+        elif locked := locked_questions(items):
+            lines.append(
+                f"  Students can't see it. Canvas has locked {locked} question(s), usually because a student has answered "
+                "them, so those can't be changed. Check the Moderate page before you change anything else."
+            )
         else:
             lines.append("  Students can't see it. Its questions and settings can be changed again.")
         return "\n".join([*lines, "  Verified by reading the quiz and its assignment back from Canvas."])
 
-    @mcp.tool(annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=True))
+    @mcp.tool(
+        annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=True), meta=FULL_CONTENT_TOOL_META
+    )
     @validate_params
     async def delete_new_quiz(
         course_identifier: str | int,

@@ -346,7 +346,7 @@ async def test_fence_markers_are_refused(call, canvas):
 async def test_duplicate_question_refused_unless_allowed(call, canvas):
     await call("create_quiz_question", question=MC)
     again = await call("create_quiz_question", question=MC)
-    assert "already has this question" in again and "101" in again and len(canvas.writes()) == 1
+    assert "same text" in again and "101" in again and len(canvas.writes()) == 1
     assert "✅" in await call("create_quiz_question", question=MC, allow_duplicate=True)
 
 

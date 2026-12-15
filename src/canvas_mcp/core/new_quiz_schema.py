@@ -28,7 +28,7 @@ from decimal import Decimal, InvalidOperation
 from html import escape
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import AfterValidator, Field, StringConstraints, model_validator
 
 from .html import iter_html_tags, unescape_html
 from .quiz_question_schema import (
@@ -49,8 +49,17 @@ from .untrusted_content import fence_untrusted_inline
 
 OptionId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 PlainText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_000)]
+
+
+def _exact(value: Decimal) -> Decimal:
+    """Decimal arithmetic keeps 28 digits; the size limit stops 1e1000000 from becoming a million characters."""
+    if len(value.as_tuple().digits) > 28 or (value and abs(value.adjusted()) > 60):
+        raise ValueError("use at most 28 significant digits, and a size between 1e-60 and 1e60")
+    return value
+
+
 # Exact, unlike a float: 9223372036854775807 would be saved as ...776000.
-Number = Annotated[Decimal, Field(allow_inf_nan=False, max_digits=28)]
+Number = Annotated[Decimal, Field(allow_inf_nan=False), AfterValidator(_exact)]
 Calculator = Literal["none", "basic", "scientific"]
 
 
@@ -490,7 +499,7 @@ def link_problem(html: str) -> str | None:
     for tag in iter_html_tags(html):
         if not _PLAIN_TAG.fullmatch(html, tag.start, tag.end):
             return f"contains <{tag.name}> written in a way browsers may read differently. Write the tag plainly."
-        if in_iframe and tag.name != "iframe":
+        if in_iframe and not (tag.closing and tag.name == "iframe"):
             return "contains a tag inside an <iframe>, which browsers never show. Remove it."
         if tag.name == "iframe":
             in_iframe = not tag.closing
@@ -655,9 +664,9 @@ def _matching_parts(question: NewMatching, old: dict[str, Any], creating: bool) 
         return {}, error
     distractors = question.distractors
     if distractors is None:
-        distractors = stored_distractors(old)
-        if clash := set(distractors) & {p.right for p in question.pairs}:
-            distractors = [d for d in distractors if d not in clash]
+        # A kept option that now reads like a right answer would be a second, wrong copy of it.
+        rights = {" ".join(p.right.split()) for p in question.pairs}
+        distractors = [d for d in stored_distractors(old) if " ".join(d.split()) not in rights]
     partial = question.partial_credit
     if partial is None:
         partial = old.get("scoring_algorithm") != "DeepEquals"
