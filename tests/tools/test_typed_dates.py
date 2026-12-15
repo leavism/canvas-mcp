@@ -13,7 +13,7 @@ from fastmcp import FastMCP
 from canvas_mcp.core import dates
 from canvas_mcp.tools import assignments, discussions, modules, quizzes
 
-END, START = "2026-12-18T23:59:00-08:00", "2026-12-18T00:00:00-08:00"
+END, START = "2026-12-18T23:59:59-08:00", "2026-12-18T00:00:00-08:00"
 CASES = [
     # module, registrars, tool, positional args, argument, sent key, expected for "2026-12-18"
     (assignments, ["register_educator_assignment_tools"], "create_assignment", ("1", "HW"), "due_at", "due_at", END),
@@ -121,3 +121,13 @@ async def test_an_unreadable_date_writes_nothing(module, registrars, tool, args,
     result, sent = await _run(module, registrars, tool, args, **{argument: "next friday"})
     assert sent == []
     assert "Invalid date" in result and argument in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["create_announcement", "create_discussion_topic", "update_discussion_topic"])
+async def test_posts_show_the_schedule_canvas_stored(tool):
+    args = ("1", 5) if tool.startswith("update") else ("1", "T", "M")
+    result, _ = await _run(discussions, ["register_shared_discussion_tools", "register_educator_discussion_tools"],
+                           tool, args, delayed_post_at="2026-12-18", lock_at="2026-12-20")
+    # The stubbed reply has no dates: say so instead of implying they were kept.
+    assert "Posts: not returned by Canvas" in result and "Locks: not returned by Canvas" in result

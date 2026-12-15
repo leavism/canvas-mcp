@@ -140,7 +140,7 @@ class TestCreateAssignment:
         assert assignment_data['description'] == "<p>Test description</p>"
         assert assignment_data['submission_types'] == ["online_text_entry", "online_upload"]
         # parse_date converts to isoformat which uses +00:00 instead of Z
-        assert assignment_data['due_at'] in ["2026-01-26T23:59:00Z", "2026-01-26T23:59:00+00:00"]
+        assert assignment_data['due_at'] in ["2026-01-26T23:59:59+00:00"]
         assert assignment_data['points_possible'] == 100
         assert assignment_data['grading_type'] == "points"
         assert assignment_data['published'] is True

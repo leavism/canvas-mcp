@@ -22,6 +22,7 @@ Facts from the canvas-lms source (read 2026-12-14) that shape the mapping:
 
 import re
 from collections import Counter
+from html.entities import html5
 from typing import Annotated, Any, Literal
 from urllib.parse import unquote, urlsplit
 
@@ -31,12 +32,12 @@ from .html import iter_html_tags, strip_html_tags, unescape_html
 
 MAX_TEXT_CHARS = 16_384
 MAX_FEEDBACK_CHARS = 5_120
-BLANK_RE = re.compile(r"\[([A-Za-z0-9_-]{1,64})\]")
+BLANK_RE = re.compile(r"\[([A-Za-z0-9_.-]{1,64})\]")  # the names Canvas's editor finds
 
 Text = Annotated[str, Field(min_length=1, max_length=MAX_TEXT_CHARS)]
 Feedback = Annotated[str, Field(max_length=MAX_FEEDBACK_CHARS)]
 AnswerId = Annotated[int, Field(ge=1)]
-BlankId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+BlankId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")]
 Number = Annotated[float, Field(allow_inf_nan=False)]
 
 HTML_FIELDS = frozenset({
@@ -57,6 +58,12 @@ pre q rp rt ruby samp section semantics small source span strike strong sub summ
 tbody td tfoot th thead time tr track tt u ul var video
 """.split())
 _VOID_TAGS = frozenset("area br col embed hr img param source track".split())
+# Elements that only mean something inside another. On their own they are code
+# (Set<Area>, C#'s /// <summary> and <param>) and Canvas shows nothing for them.
+_PARENTS = {
+    "area": ("map",), "col": ("colgroup", "table"), "param": ("object",), "source": ("audio", "picture", "video"),
+    "summary": ("details",), "track": ("audio", "video"),
+}
 _VALUELESS = (
     "allowfullscreen|async|autoplay|controls|default|defer|disabled|download|hidden|ismap|loop|muted|nowrap|"
     "noshade|open|playsinline|reversed|webkitallowfullscreen|mozallowfullscreen"
@@ -322,12 +329,24 @@ def html_problem(html: str) -> str | None:
         if tag.name not in KNOWN_TAGS:
             return f"contains {shown}, {escape}"
         if tag.closing:
-            unclosed[tag.name] -= unclosed[tag.name] > 0
+            if tag.name not in _VOID_TAGS:
+                if not unclosed[tag.name]:
+                    return f"contains </{tag.name}> without <{tag.name}>, {escape}"
+                unclosed[tag.name] -= 1
             continue
         attributes = html[tag.name_end:tag.end - 1]
         if not _WELL_FORMED.fullmatch(attributes):
             return f"contains {shown} with text inside the tag, {escape}"
-        if tag.name in _VOID_TAGS or attributes.rstrip().endswith("/"):
+        parents = _PARENTS.get(tag.name)
+        if parents and not any(unclosed[parent] for parent in parents):
+            return f"contains <{tag.name}> outside <{parents[0]}>, {escape}"
+        if tag.name in ("embed", "iframe", "img") and not attributes.strip(" /"):
+            return f"contains an empty <{tag.name}>, {escape}"
+        if tag.name == "iframe" and "src" not in tag.attributes:
+            return "contains an <iframe> without a src, which Canvas would leave empty."
+        # HTML ignores the slash in <video/> and swallows what follows it.
+        self_closed = bool(unclosed["math"]) and attributes.rstrip().endswith("/")
+        if tag.name in _VOID_TAGS or self_closed:
             continue
         unclosed[tag.name] += 1
     if "<" in html[cursor:]:
@@ -347,19 +366,45 @@ def unescaped_code_error(question: AnyQuestion) -> str | None:
     return None
 
 
+def _attribute_text(value: str) -> str:
+    """Decode an attribute value as HTML does: ``?a=1&region=us`` keeps its ``&reg``."""
+    def decode(match: re.Match[str]) -> str:
+        name, end = match.group(1), match.group(2)
+        if end == "=" or not (name.startswith("#") or name + end in html5 or name in html5):
+            return match.group(0)
+        return unescape_html(f"&{name};")
+
+    return re.sub(r"&(#\d+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*)([;=]?)", decode, value)
+
+
+def _canvas_host() -> str:
+    from .config import get_config
+
+    return urlsplit(get_config().canvas_api_url or "").netloc.lower()
+
+
 def _link_key(url: str) -> str:
-    """A URL without what Canvas adds: its own host, file verifiers, other file views."""
-    parts = urlsplit(unquote(unescape_html(url)).strip())
+    """A URL without what Canvas adds or tidies: its own host, file verifiers, a final slash."""
+    raw = unquote(_attribute_text(url)).strip()
+    try:
+        parts = urlsplit(raw)
+    except ValueError:  # e.g. http://[your-ip]/
+        return raw
     if file_id := re.search(r"/files/(\d+)", parts.path):
         return f"file:{file_id.group(1)}"
-    if _CANVAS_PATHS.match(parts.path):
-        return parts.path
-    return f"{parts.netloc.lower()}{parts.path}" + (f"?{parts.query}" if parts.query else "")
+    host, path = parts.netloc.lower(), parts.path.rstrip("/")
+    fragment = f"#{parts.fragment}" if parts.fragment else ""
+    on_canvas = _CANVAS_PATHS.match(parts.path) or (host and host == _canvas_host())
+    if on_canvas or (not host and not parts.scheme and parts.path.startswith("/")):
+        return (path or "/") + fragment
+    scheme = f"{parts.scheme}:" if parts.scheme not in ("", "http", "https") else ""
+    return f"{scheme}{host}{path}" + (f"?{parts.query}" if parts.query else "") + fragment
 
 
 def visible(html: Any) -> tuple[str, tuple[tuple[str, str], ...]]:
     """What a reader gets from HTML: its text, and its links, images and embeds in order."""
-    text = str(html or "")
+    # Canvas always empties iframes; their fallback text is never shown.
+    text = re.sub(r"(?is)(<iframe\b[^>]*>).*?(?=</iframe)", r"\1", str(html or ""))
     links = []
     for tag in iter_html_tags(text):
         attribute = _LINKED.get(tag.name)
@@ -370,6 +415,12 @@ def visible(html: Any) -> tuple[str, tuple[tuple[str, str], ...]]:
         elif tag.name in ("img", "iframe", "embed"):
             links.append((tag.name, ""))  # its source was removed
     return plain(text), tuple(links)
+
+
+def shows_something(html: str) -> bool:
+    """Whether a reader sees anything: text, or media with a source. An empty link isn't enough."""
+    text, links = visible(html)
+    return bool(text) or any(key for tag, key in links if tag != "a")
 
 
 def plain(html: Any) -> str:
@@ -499,6 +550,16 @@ def to_canvas(question: AnyQuestion, current: dict[str, Any] | None = None) -> t
             payload[theirs], payload[f"{theirs}_html"] = "", value
 
     if isinstance(question, Matching):
+        sent_left = {a["id"]: a["answer_match_left"] for a in answers if "id" in a}
+        for old in stored:
+            # Canvas shows left_html instead of left, and only an unchanged left keeps it.
+            if old.get("left_html") and sent_left.get(old.get("id")) != old.get("left") and (
+                visible(old["left_html"])[1] or not old.get("left")
+            ):
+                return {}, (
+                    f"❌ Pair {old.get('id')} has an image or other formatting on its left side that this change "
+                    "would delete. Leave that side as it is, or edit it in Canvas. Nothing was written."
+                )
         match_ids = {m.get("text"): m.get("match_id") for m in (current or {}).get("matches") or [] if isinstance(m, dict)}
         for answer in answers:
             if match_ids.get(answer["answer_match_right"]):
@@ -537,6 +598,22 @@ def stored_view(question: dict[str, Any]) -> dict[str, Any]:
 def sent_view(payload: dict[str, Any]) -> dict[str, Any]:
     """:func:`stored_view` of what Canvas should hold after the payload is saved."""
     return stored_view({**payload, "answers": [_stored_form(a) for a in payload["answers"]]})
+
+
+def formatting_changes(new: dict[str, Any], old: dict[str, Any]) -> list[str]:
+    """Fields whose HTML differs: shows edits that read the same, like indentation in code, bold or alt text."""
+    def raw(question: dict[str, Any]) -> dict[str, Any]:
+        answers = [_stored_form(a) for a in question.get("answers") or [] if isinstance(a, dict)]
+        fields: dict[str, Any] = {"question_text": question.get("question_text") or ""}
+        for ours, theirs in (("correct_feedback", "correct_comments"), ("incorrect_feedback", "incorrect_comments"),
+                             ("general_feedback", "neutral_comments")):
+            fields[ours] = question.get(f"{theirs}_html") or ""
+        fields["answers"] = [a.get("html") or "" for a in answers]
+        fields["answer_feedback"] = [a.get("comments_html") or "" for a in answers]
+        return fields
+
+    new_raw, old_raw = raw(new), raw(old)
+    return [field for field in new_raw if new_raw[field] != old_raw[field]]
 
 
 def differences(sent: dict[str, Any], stored: dict[str, Any]) -> list[str]:

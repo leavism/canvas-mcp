@@ -15,10 +15,9 @@ from ..core.config import get_config
 from ..core.credentials import is_http_request_active
 from ..core.dates import (
     format_date,
-    invalid_date_error,
     parse_date,
-    parse_local_date,
     truncate_text,
+    typed_date,
 )
 from ..core.guarded_edit import (
     BodyGuard,
@@ -464,14 +463,22 @@ def _schedule_fields(delayed_post_at: str | None, lock_at: str | None) -> tuple[
     it, and then a post meant for later is visible at once.
     """
     fields: dict[str, str] = {}
-    for name, value, end_of_day in (("delayed_post_at", delayed_post_at, False), ("lock_at", lock_at, True)):
+    for name, value in (("delayed_post_at", delayed_post_at), ("lock_at", lock_at)):
         if not value:
             continue
-        parsed = parse_local_date(value, end_of_day=end_of_day)
+        parsed, error = typed_date(name, value)
         if parsed is None:
-            return {}, invalid_date_error(name, value)
+            return {}, error
         fields[name] = parsed.isoformat()
     return fields, None
+
+
+def _schedule_lines(topic: dict[str, Any], requested: dict[str, Any]) -> str:
+    """The stored schedule for each date that was sent, as Canvas returned it."""
+    return "".join(
+        f"\n{label}: {format_date(topic.get(name)) if topic.get(name) else 'not returned by Canvas, check it there'}"
+        for name, label in (("delayed_post_at", "Posts"), ("lock_at", "Locks")) if name in requested
+    )
 
 
 def register_shared_discussion_tools(mcp: FastMCP) -> None:
@@ -1638,7 +1645,7 @@ def register_educator_discussion_tools(mcp: FastMCP) -> None:
         return f"Discussion topic created successfully in course {course_display}:\n\n" + \
                f"ID: {topic_id}\n" + \
                f"Title: {topic_title}\n" + \
-               f"Created: {created_at}"
+               f"Created: {created_at}" + _schedule_lines(response, data)
 
     @mcp.tool(annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=True))
     @validate_params
@@ -1740,15 +1747,15 @@ def register_educator_discussion_tools(mcp: FastMCP) -> None:
             data["require_initial_post"] = require_initial_post
 
         if delayed_post_at is not None:
-            parsed_delayed = parse_local_date(delayed_post_at)
-            if not parsed_delayed:
-                return invalid_date_error("delayed_post_at", delayed_post_at)
+            parsed_delayed, date_error = typed_date("delayed_post_at", delayed_post_at)
+            if parsed_delayed is None:
+                return date_error or "Invalid date"
             data["delayed_post_at"] = parsed_delayed.isoformat()
 
         if lock_at is not None:
-            parsed_lock = parse_local_date(lock_at, end_of_day=True)
-            if not parsed_lock:
-                return invalid_date_error("lock_at", lock_at)
+            parsed_lock, date_error = typed_date("lock_at", lock_at)
+            if parsed_lock is None:
+                return date_error or "Invalid date"
             data["lock_at"] = parsed_lock.isoformat()
 
         if not data and not guard.fragment:
@@ -1830,9 +1837,9 @@ def register_educator_discussion_tools(mcp: FastMCP) -> None:
         result += f"  Topic ID: {topic_id}\n"
         result += f"  Type: {topic_type}\n"
         result += f"  Updated fields: {', '.join(updated_fields)}\n"
-        result += f"  Published: {'Yes' if updated_published else 'No'}\n"
+        result += f"  Published: {'Yes' if updated_published else 'No'}"
 
-        return result
+        return result + _schedule_lines(response, data) + "\n"
 
     # ===== ANNOUNCEMENT TOOLS =====
 
@@ -1968,7 +1975,7 @@ def register_educator_discussion_tools(mcp: FastMCP) -> None:
         return f"Announcement created successfully in course {course_display}:\n\n" + \
                f"ID: {announcement_id}\n" + \
                f"Title: {announcement_title}\n" + \
-               f"Created: {created_at}"
+               f"Created: {created_at}" + _schedule_lines(response, data)
 
     # ===== ANNOUNCEMENT DELETION TOOLS =====
     #

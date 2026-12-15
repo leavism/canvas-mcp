@@ -13,13 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **`update_module` previews before it publishes or unpublishes items.** Canvas applies a module's `published` to every item in it, so publishing a module made its draft quizzes and assignments visible with no warning. When any item would change, the first call now lists them and returns a confirmation token.
+- **`update_module` previews before it publishes or unpublishes items.** Canvas applies a module's `published` to every item in it, so publishing a module made its draft quizzes and assignments visible with no warning. The first call now lists the items that change, and published work a hidden module holds back, and returns a confirmation token. The result names items Canvas left as they were, such as quizzes with submissions.
+- `create_module` no longer says that it publishes: Canvas creates every module unpublished.
 
 ### Fixed
 
-- **Dates without a time zone are local time, not UTC.** With `TIMEZONE=America/Los_Angeles`, "due 2026-12-18" was saved as Dec 17, 4 PM. The assignment, discussion, announcement, module and Classic quiz tools now read such dates in `TIMEZONE`; a date alone means 11:59 PM for due and lock dates and 12 AM for unlock and posting dates.
-- **A schedule that can't be read is refused.** `create_module` and `update_module` ignored it, so a module opened at once; `create_announcement` and `create_discussion_topic` sent it to Canvas unchecked.
-- Classic quiz tools: code that parses as real HTML (`a<b && c>d`, `List<I>`) is refused instead of losing text; image-only answers keep their own IDs when reordered; a lost image, link or embed is no longer reported as verified; a refused write shows Canvas's reason, and a timeout says the change may have been saved; `update_quiz` says that publishing a graded quiz can notify students.
+- **Dates without a time zone are local time, not UTC.** With `TIMEZONE=America/Los_Angeles`, "due 2026-12-18" was saved as Dec 17, 4 PM. `create_assignment`, `update_assignment`, `create_announcement`, `create_discussion_topic`, `update_discussion_topic`, `create_module`, `update_module` and the Classic quiz tools now read such dates in `TIMEZONE`; a date alone means 11:59:59 PM for due and lock dates and 12 AM for unlock and posting dates. Midnight as a deadline is refused, because Canvas moves it a day later. (`delete_announcements_by_criteria` still reads UTC.)
+- **A schedule that can't be read is refused.** `create_module` and `update_module` ignored it and reported success; `create_announcement` and `create_discussion_topic` sent it to Canvas unchecked.
+- Classic quiz tools: code that parses as real HTML (`a<b && c>d`, `List<I>`) is refused instead of losing text; image-only answers keep their own IDs when reordered; a lost image, link or embed is no longer reported as verified; a refused write shows Canvas's reason, and a timeout says the change may have been saved; `update_quiz` says that publishing a graded quiz can notify students, and that republishing doesn't update the copy students take; `get_quiz_question` no longer shortens `>>>` in answers; `no_regrade` cancels a waiting regrade; edits to code indentation are listed as changes.
 - A successful Canvas reply with no body (HTTP 204, e.g. deleting a quiz question) is no longer reported as an error.
 
 ## [1.19.0]

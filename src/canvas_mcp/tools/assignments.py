@@ -11,7 +11,7 @@ from mcp.types import ToolAnnotations
 
 from ..core.cache import get_course_code, get_course_id
 from ..core.client import fetch_all_paginated_results, make_canvas_request
-from ..core.dates import format_date, invalid_date_error, parse_date, parse_local_date
+from ..core.dates import format_date, parse_date, typed_date
 from ..core.guarded_edit import BodyGuard, run_guarded_write, validate_guard
 from ..core.raw_dates import assignment_raw_dates, render_raw_dates
 from ..core.tool_results import FULL_CONTENT_TOOL_META
@@ -931,21 +931,21 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
 
         # Validate and parse date fields
         if due_at:
-            parsed_due = parse_local_date(due_at, end_of_day=True)
-            if not parsed_due:
-                return invalid_date_error("due_at", due_at)
+            parsed_due, date_error = typed_date("due_at", due_at)
+            if parsed_due is None:
+                return date_error or "Invalid date"
             assignment_data["due_at"] = parsed_due.isoformat()
 
         if unlock_at:
-            parsed_unlock = parse_local_date(unlock_at)
-            if not parsed_unlock:
-                return invalid_date_error("unlock_at", unlock_at)
+            parsed_unlock, date_error = typed_date("unlock_at", unlock_at)
+            if parsed_unlock is None:
+                return date_error or "Invalid date"
             assignment_data["unlock_at"] = parsed_unlock.isoformat()
 
         if lock_at:
-            parsed_lock = parse_local_date(lock_at, end_of_day=True)
-            if not parsed_lock:
-                return invalid_date_error("lock_at", lock_at)
+            parsed_lock, date_error = typed_date("lock_at", lock_at)
+            if parsed_lock is None:
+                return date_error or "Invalid date"
             assignment_data["lock_at"] = parsed_lock.isoformat()
 
         if points_possible is not None:
@@ -1109,21 +1109,21 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
 
         # Validate and parse date fields
         if due_at is not None:
-            parsed_due = parse_local_date(due_at, end_of_day=True)
-            if not parsed_due:
-                return invalid_date_error("due_at", due_at)
+            parsed_due, date_error = typed_date("due_at", due_at)
+            if parsed_due is None:
+                return date_error or "Invalid date"
             assignment_data["due_at"] = parsed_due.isoformat()
 
         if unlock_at is not None:
-            parsed_unlock = parse_local_date(unlock_at)
-            if not parsed_unlock:
-                return invalid_date_error("unlock_at", unlock_at)
+            parsed_unlock, date_error = typed_date("unlock_at", unlock_at)
+            if parsed_unlock is None:
+                return date_error or "Invalid date"
             assignment_data["unlock_at"] = parsed_unlock.isoformat()
 
         if lock_at is not None:
-            parsed_lock = parse_local_date(lock_at, end_of_day=True)
-            if not parsed_lock:
-                return invalid_date_error("lock_at", lock_at)
+            parsed_lock, date_error = typed_date("lock_at", lock_at)
+            if parsed_lock is None:
+                return date_error or "Invalid date"
             assignment_data["lock_at"] = parsed_lock.isoformat()
 
         if points_possible is not None:

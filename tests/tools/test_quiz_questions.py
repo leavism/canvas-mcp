@@ -24,7 +24,7 @@ from canvas_mcp.core.quiz_question_schema import QuizQuestionInput
 COURSE, QUIZ = "60366", 501
 TOKEN_RE = re.compile(r"Confirmation token: (\S+)")
 ADAPTER = TypeAdapter(QuizQuestionInput)
-KNOWN = {"p", "b", "code", "pre", "em", "strong", "br", "span", "div", "ul", "li", "img"}
+KNOWN = {"p", "b", "code", "pre", "em", "strong", "br", "span", "div", "ul", "li", "img", "iframe"}
 
 
 def q(**fields: Any):
@@ -448,7 +448,7 @@ async def test_after_submissions_update_needs_regrade_choice_and_token(call, can
 
 
 @pytest.mark.asyncio
-async def test_no_regrade_is_not_sent_and_other_types_cannot_regrade(call, canvas):
+async def test_types_canvas_cannot_regrade_send_no_option(call, canvas):
     await call("create_quiz_question", question=VALID["essay"])
     canvas.quiz.update(published=True, unpublishable=False)
     args = {"question_id": 101, "question": {**VALID["essay"], "points": 5}}
@@ -515,6 +515,14 @@ async def test_empty_204_reply_is_success_not_an_error():
     "<p>vector<a> v</p>",
     "<p>x<s>gone</s></p>",
     "<p>one<p>two",
+    "<p>What does Set<Area> hold?</p>",
+    "<p>List<Track> or List<Img></p>",
+    "<p>Which element does </strong> close?</p>",
+    "<pre>/// <summary>Prints.</summary></pre>",
+    '<pre>/// <param name="name">Who</param></pre>',
+    "<p>Run <code>cp <source> /tmp/</code></p>",
+    '<audio src="https://e.com/a.mp3" controls /><p>Which word?</p>',
+    '<iframe srcdoc="&lt;p&gt;x&lt;/p&gt;" width="5"></iframe>',
 ])
 def test_code_canvas_would_swallow_is_refused(html):
     from canvas_mcp.core.quiz_question_schema import unescaped_code_error
@@ -532,6 +540,11 @@ def test_code_canvas_would_swallow_is_refused(html):
     '<math><mi>x</mi><mo>&lt;</mo><mn>3</mn><mspace width="1em"/></math>',
     '<table><tbody><tr><td style="color: red">1</td></tr></tbody></table>',
     "plain text",
+    '<video controls><source src="/a.mp4" type="video/mp4"></source><track src="/a.vtt"></video>',
+    "<table><colgroup><col><col></colgroup><tr><td>1</td></tr></table>",
+    "<details><summary>Hint</summary>Think</details>",
+    '<object data="/x"><param name="a" value="b"></object>',
+    '<embed src="/x.pdf"></embed>',
 ])
 def test_real_html_is_accepted(html):
     from canvas_mcp.core.quiz_question_schema import unescaped_code_error
@@ -612,3 +625,116 @@ async def test_rejections_give_the_reason_and_timeouts_say_maybe_saved(call, can
     with patch.object(mod, "make_canvas_request", side_effect=failing(timeout)):
         result = await call("create_quiz_question", question=MC)
     assert "may have been saved" in result and "Error creating" not in result
+
+
+# ---------------------------------------------------------------------------
+# Reading a question and sending it back must not change it
+# ---------------------------------------------------------------------------
+
+def _unfence(text: str) -> str:
+    """The value a careful reader takes out of either fence form."""
+    block = re.match(r"\s*<<<UNTRUSTED CANVAS CONTENT[^\n]*\n(.*?)\n<<<END UNTRUSTED CANVAS CONTENT>>>", text, re.DOTALL)
+    return block.group(1) if block else re.match(r"\s*<<<[^:]*: (.*)>>>", text).group(1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["x >>> 2", ">>> print(x)", "List<String>", "a >> b", "for i:\n    go()", "a >>>> b"])
+async def test_answers_survive_being_read_and_sent_back(call, canvas, answer):
+    question = {**MC, "answers": [{"text": answer, "correct": True}, {"text": "other", "correct": False}]}
+    await call("create_quiz_question", question=question)
+    before = copy.deepcopy(canvas.questions[101]["answers"])
+    shown = await call("get_quiz_question", question_id=101)
+    read = _unfence(shown.split("Text:", 1)[1])
+    assert read == answer
+    question["answers"][0]["text"] = read
+    assert "✅" in await call("update_quiz_question", question_id=101, question={**question, "points": 5})
+    assert canvas.questions[101]["answers"] == before
+
+
+@pytest.mark.asyncio
+async def test_changed_code_indentation_is_reported_and_previewed(call, canvas):
+    code = "<pre>for i in x:\n    a()\n{}b()</pre>"
+    await call("create_quiz_question", question={**MC, "question_text": code.format("    ")})
+    canvas.quiz.update(published=True, unpublishable=False)
+    args = {"question_id": 101, "question": {**MC, "question_text": code.format("")}, "regrade_option": "no_regrade"}
+    preview = await call("update_quiz_question", **args)
+    assert "Changes: question_text (formatting or spacing only)" in preview
+    done = await call("update_quiz_question", **args, confirmation_token=TOKEN_RE.search(preview).group(1))
+    assert "Changed: question_text (formatting or spacing only)" in done
+
+
+@pytest.mark.asyncio
+async def test_no_regrade_cancels_an_earlier_choice(call, canvas):
+    """Canvas keeps one regrade row per question; only sending an option replaces it."""
+    await call("create_quiz_question", question=MC)
+    canvas.quiz.update(published=True, unpublishable=False)
+    sent = []
+    for option, expected in (("full_credit", "is queued"), ("no_regrade", "cancels")):
+        args = {"question_id": 101, "question": FLIPPED, "regrade_option": option}
+        preview = await call("update_quiz_question", **args)
+        done = await call("update_quiz_question", **args, confirmation_token=TOKEN_RE.search(preview).group(1))
+        assert expected in preview + done
+        assert ("is queued" in done) is (option != "no_regrade")
+        sent.append(canvas.writes()[-1][2]["question"].get("regrade_option"))
+    assert sent == ["full_credit", "no_regrade"]
+
+
+@pytest.mark.asyncio
+async def test_links_canvas_tidies_are_still_verified(call, canvas):
+    for number, (sent, stored) in enumerate((
+        ("https://ex.com/map?zoom=3&region=us&section=2", "https://ex.com/map?zoom=3&amp;region=us&amp;section=2"),
+        ("/calendar", "https://canvas.example/calendar"),
+        ("/courses/1/", "https://canvas.example/courses/1"),
+        ("http://[your-ip]/", "http://[your-ip]/"),
+    )):
+        canvas.mangle = {"question_text": f'<p>{number} <a href="{stored}">x</a></p>'}
+        with patch("canvas_mcp.core.quiz_question_schema._canvas_host", return_value="canvas.example"):
+            result = await call("create_quiz_question", question={**MC, "question_text": f'<p>{number} <a href="{sent}">x</a></p>'})
+        assert "✅" in result, (sent, result)
+
+
+@pytest.mark.asyncio
+async def test_answers_that_show_nothing_are_refused(call, canvas):
+    blank = {**MC, "answers": [{"html": "<br>", "correct": True}, {"html": "<hr>", "correct": False}]}
+    assert "shows nothing" in await call("create_quiz_question", question=blank)
+    assert "shows nothing" in await call("create_quiz_question", question={**MC, "question_text": '<a href="/x"></a>'})
+    assert canvas.writes() == []
+    clip = '<p><iframe src="/media_attachments_iframe/55?type=audio" title="Clip"></iframe></p>'
+    assert "✅" in await call("create_quiz_question", question={**MC, "question_text": clip})
+
+
+@pytest.mark.asyncio
+async def test_rewording_a_pair_does_not_drop_its_picture(call, canvas):
+    await call("create_quiz_question", question=VALID["matching"])
+    pair = canvas.questions[101]["answers"][0]
+    pair["left_html"] = pair["html"] = '<p>dog <img src="/courses/1/files/5/preview"></p>'
+    reworded = {**VALID["matching"], "pairs": [{"left": "a dog", "right": "bark", "id": pair["id"]}, *VALID["matching"]["pairs"][1:]]}
+    assert "would delete" in await call("update_quiz_question", question_id=101, question=reworded)
+    assert "✅" in await call("update_quiz_question", question_id=101, question={**VALID["matching"], "points": 4})
+    assert "img" in canvas.questions[101]["answers"][0]["left_html"]
+
+
+@pytest.mark.asyncio
+async def test_blank_names_with_dots_work(call):
+    question = {**VALID["fill_in_multiple_blanks"], "question_text": "[q1.a] x", "answers": [{"blank_id": "q1.a", "text": "y"}]}
+    assert "✅" in await call("create_quiz_question", question=question)
+
+
+@pytest.mark.asyncio
+async def test_timed_out_update_and_delete_say_maybe(call, canvas):
+    from canvas_mcp.core.write_outcome import RequestFailure, WriteOutcome
+    from canvas_mcp.tools import quiz_questions as mod
+
+    await call("create_quiz_question", question=MC)
+    token = TOKEN_RE.search(await call("delete_quiz_question_with_confirmation", question_id=101)).group(1)
+    original = canvas.request
+
+    async def timing_out(method, endpoint, **kwargs):
+        if method in ("put", "delete"):
+            return RequestFailure("Request failed: ", WriteOutcome.MAY_HAVE_WRITTEN)
+        return await original(method, endpoint, **kwargs)
+
+    with patch.object(mod, "make_canvas_request", side_effect=timing_out):
+        updated = await call("update_quiz_question", question_id=101, question={**MC, "points": 9})
+        deleted = await call("delete_quiz_question_with_confirmation", question_id=101, confirmation_token=token)
+    assert "may have been saved" in updated and "may have been deleted" in deleted

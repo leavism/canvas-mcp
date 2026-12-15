@@ -940,7 +940,7 @@ Create a new assignment in a course.
 - `submission_types`: Comma-separated list of allowed types:
   - `online_text_entry`, `online_url`, `online_upload`
   - `discussion_topic`, `none`, `on_paper`, `external_tool`
-- `due_at`: Due date, ISO 8601 (e.g., "2026-01-26T23:59:00-08:00"). In every tool that schedules something, a date without a time zone is local time in the configured `TIMEZONE`, and a date alone ("2026-01-26") means 11:59 PM for due and lock dates and 12 AM for unlock and posting dates. A date that can't be read is refused before anything is written
+- `due_at`: Due date, ISO 8601 (e.g., "2026-01-26T23:59:00-08:00"). In every tool that schedules something, a date without a time zone is local time in the configured `TIMEZONE`, and a date alone ("2026-01-26") means the end of that day (11:59:59 PM) for due and lock dates and 12 AM for unlock and posting dates. Midnight as a due or lock date is refused, because Canvas moves it to the end of the new day. A date that can't be read is refused before anything is written
 - `unlock_at`: When assignment becomes available (ISO 8601)
 - `lock_at`: When assignment locks (ISO 8601)
 - `points_possible`: Maximum points
@@ -1066,14 +1066,14 @@ Add one question to the end of a Classic quiz. `question` is an object whose `qu
 | `essay`, `file_upload` | none |
 | `text_only` | none, and no `points` |
 
-All types also take optional `name`, `correct_feedback`, `incorrect_feedback` and `general_feedback`. `question_text`, `html` and feedback are HTML, and so is a quiz's `description`. Canvas silently removes or misreads unescaped code such as `List<String>` or `a<b && c>d`, so every `<` must start a well-formed, closed tag that Canvas keeps: write `List&lt;String&gt;`. Answer `text` is plain text and needs no escaping. Formula (calculated) questions are not supported.
+All types also take optional `name`, `correct_feedback`, `incorrect_feedback` and `general_feedback`. `question_text`, `html` and feedback are HTML, and so is a quiz's `description`. Canvas silently removes or misreads unescaped code such as `List<String>` or `a<b && c>d`, so every `<` must start a well-formed, closed tag that Canvas keeps: write `List&lt;String&gt;`. `get_quiz_question` shows `>>>` in answers unchanged, so a question can be sent back as read. Answer `text` is plain text and needs no escaping. Formula (calculated) questions are not supported.
 
 **Parameters:** `course_identifier`, `quiz_id`, `question`, `allow_duplicate` (optional)
 
 #### `update_quiz_question`
 Replace a question with the complete version you pass. Read it with `get_quiz_question` first: answers left out are deleted. Unchanged answers keep their IDs, and a reworded answer keeps its ID if you pass `id`; regrading relies on them. Omitted `name` and feedback are kept, and an empty string clears them. The type can't change.
 
-Once students may have submitted, `regrade_option` is required (`no_regrade`, `current_and_previous_correct`, `current_correct_only`, `full_credit`; only `no_regrade` outside multiple choice, true/false and multiple answers) and the update is two-step. Canvas runs a regrade when the quiz is next saved there.
+Once students may have submitted, `regrade_option` is required (`no_regrade`, `current_and_previous_correct`, `current_correct_only`, `full_credit`; only `no_regrade` outside multiple choice, true/false and multiple answers) and the update is two-step. Canvas runs a regrade when the quiz is next saved there; `no_regrade` also cancels one that is still waiting, and changing a quiz setting before Save drops it.
 
 **Parameters:** `course_identifier`, `quiz_id`, `question_id`, `question`, `regrade_option`, `expect_question_sha256`, `confirmation_token` (last three optional)
 
@@ -2409,7 +2409,7 @@ Create a new module in a course.
 - `unlock_at` (optional): Date/time when module unlocks (ISO 8601)
 - `require_sequential_progress` (optional): Students must complete items in order
 - `prerequisite_module_ids` (optional): Comma-separated IDs of prerequisite modules
-- `published` (optional): Whether module is published (default: true)
+- `published` (optional): No effect. Canvas creates every module unpublished; publish it with `update_module`
 
 **Example:**
 ```
@@ -2433,7 +2433,7 @@ Update an existing module's settings.
 - `published` (optional): Published status
 - `confirmation_token` (optional): Token from the preview, when one was required
 
-**Note:** Canvas publishes or unpublishes every item in the module along with it, draft quizzes and assignments included. When that changes any item, the first call is a preview that lists them. Use `update_module_item` to publish single items.
+**Note:** Canvas publishes or unpublishes every item in the module along with it, draft quizzes and assignments included. The first call is a preview that lists them, including published quizzes and assignments a hidden module is holding back. Canvas keeps an item published once students have submitted to it, and the result names anything it left unchanged. Use `update_module_item` to publish single items.
 
 **Example:**
 ```

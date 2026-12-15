@@ -34,7 +34,6 @@ code is never echoed back: results only say whether one is set.
 
 import hashlib
 import json
-import re
 from typing import Any, Literal
 
 from fastmcp import FastMCP
@@ -42,7 +41,7 @@ from mcp.types import ToolAnnotations
 
 from ..core.cache import get_course_code, resolve_numeric_course_id
 from ..core.client import fetch_all_paginated_results, make_canvas_request
-from ..core.dates import format_date, parse_date, parse_local_date
+from ..core.dates import format_date, parse_date, typed_date
 from ..core.html import strip_html_tags
 from ..core.quiz_question_schema import html_problem, visible
 from ..core.untrusted_content import (
@@ -59,7 +58,7 @@ from ..core.write_confirmation import (
     redeem_confirmation,
     unconfirmed_write_warning,
 )
-from ..core.write_outcome import NO_WRITE_STATUSES, RequestFailure, WriteOutcome
+from ..core.write_failure import write_failure
 
 _DELETE_QUIZ_GUARD = ConfirmationGuard(nothing_done="Nothing was deleted.")
 _UPDATE_QUIZ_GUARD = ConfirmationGuard(nothing_done="Nothing was changed.")
@@ -107,39 +106,17 @@ def _secret_free_value(field: str, value: Any) -> str:
     return str(value)
 
 
-def _rejection_reason(error: str, secrets: tuple[str | None, ...]) -> str | None:
-    """Canvas's own explanation of a refused write, fenced and without secrets."""
-    match = re.match(r"HTTP error: (?:400|409|422), (?:Details|Text): (.*)", error, re.DOTALL)
-    if not match:
-        return None
-    reason = match.group(1)
-    for secret in filter(None, secrets):
-        for form in {secret, repr(secret)[1:-1], json.dumps(secret)[1:-1]}:
-            reason = reason.replace(form, "[access code]")
-    return fence_untrusted_inline(" ".join(reason.split())[:300], "Canvas error")
+def fence_exact(value: Any, source: str, *, is_html: bool = False) -> str:
+    """Fence author text that may be sent back unchanged.
 
-
-def write_failure(
-    action: str, what: str, response: Any, facts: dict[str, Any], secrets: tuple[str | None, ...] = ()
-) -> str:
-    """Report a failed write: refused with Canvas's reason, or possibly saved.
-
-    A timeout or a 5xx doesn't show that nothing happened, and repeating a
-    create after one can make a duplicate.
+    The inline fence shortens ``>>>`` to ``>>``, which would turn the answer
+    ``x >>> 2`` into ``x >> 2`` on the next edit, and a final ``>`` runs into
+    its closing marker. Such values get the block fence, which keeps them.
     """
-    error = str(response.get("error")) if isinstance(response, dict) else "unexpected response from Canvas"
-    status = re.match(r"HTTP error: (\d{3})(?!\d)", error)
-    if isinstance(response, RequestFailure):
-        refused = response.outcome is not WriteOutcome.MAY_HAVE_WRITTEN
-    else:
-        refused = bool(status and int(status.group(1)) in NO_WRITE_STATUSES)
-    if refused:
-        reason = _rejection_reason(error, secrets)
-        return f"Error {action}: {format_canvas_error(error)}" + (f"\n  Reason: {reason}" if reason else "")
-    return unconfirmed_write_warning(
-        what, {**facts, "Reason": status.group(0) if status else "no usable answer from Canvas"},
-        "It may have been saved. Read the quiz or its list again before you retry.",
-    )
+    text = str(value)
+    if ">>>" in text or "\n" in text or (text.endswith(">") and not is_html):
+        return "\n" + fence_untrusted(text, source)
+    return fence_untrusted_inline(text, source)
 
 
 def _has_submissions(quiz: dict[str, Any]) -> bool | None:
@@ -292,13 +269,9 @@ def _quiz_settings(
         if date_value == "" and not creating:
             fields[date_field] = None
             continue
-        parsed = parse_local_date(date_value, end_of_day=date_field != "unlock_at")
+        parsed, date_error = typed_date(date_field, date_value)
         if parsed is None:
-            return {}, (
-                f"❌ Invalid date for {date_field}: use ISO 8601, e.g. '2026-12-20T23:59:00-08:00', or "
-                f"'2026-12-20' for the whole day{', or an empty string to clear it' if not creating else ''}. "
-                "Nothing was written."
-            )
+            return {}, f"❌ {date_error}"
         fields[date_field] = parsed.isoformat()
     if access_code is not None:
         fields["access_code"] = access_code or None
@@ -382,21 +355,21 @@ def _answer_lines(answer: dict[str, Any]) -> list[str]:
     text = answer.get("text") or answer.get("answer_text")
     html = answer.get("html") or answer.get("answer_html")
     if html:
-        lines.append(f"      HTML: {fence_untrusted_inline(html, 'quiz answer')}")
+        lines.append(f"      HTML: {fence_exact(html, 'quiz answer', is_html=True)}")
     elif text not in (None, ""):
-        lines.append(f"      Text: {fence_untrusted_inline(text, 'quiz answer')}")
+        lines.append(f"      Text: {fence_exact(text, 'quiz answer')}")
     for key in ("blank_id", "match_id", "numerical_answer_type"):
         if answer.get(key) not in (None, ""):
-            lines.append(f"      {key}: {fence_untrusted_inline(answer[key], 'quiz answer field')}")
+            lines.append(f"      {key}: {fence_exact(answer[key], 'quiz answer field')}")
     for key in ("left", "right"):
         if answer.get(key) not in (None, ""):
-            lines.append(f"      Match {key}: {fence_untrusted_inline(answer[key], 'quiz match')}")
+            lines.append(f"      Match {key}: {fence_exact(answer[key], 'quiz match')}")
     for key in ("exact", "margin", "start", "end", "approximate", "precision"):
         if answer.get(key) is not None:
             lines.append(f"      {key}: {answer[key]}")
     for key in ("comments", "comments_html"):
         if answer.get(key):
-            lines.append(f"      Feedback: {fence_untrusted_inline(answer[key], 'answer feedback')}")
+            lines.append(f"      Feedback: {fence_exact(answer[key], 'answer feedback', is_html=key.endswith('_html'))}")
     return lines
 
 
@@ -484,9 +457,9 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
                 f"{f', group {group}' if group else ''})"
             )
             if question.get("question_name"):
-                lines.append(f"    Name: {fence_untrusted_inline(question['question_name'], 'question name')}")
+                lines.append(f"    Name: {fence_exact(question['question_name'], 'question name')}")
             if stem:
-                lines.append(f"    Text: {fence_untrusted_inline(stem, 'question text')}")
+                lines.append(f"    Text: {fence_exact(stem, 'question text')}")
         return "\n".join(lines)
 
     @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
@@ -524,7 +497,7 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         if question.get("quiz_group_id"):
             lines.append(f"  Group: {question['quiz_group_id']}")
         if question.get("question_name"):
-            lines.append(f"  Name: {fence_untrusted_inline(question['question_name'], 'question name')}")
+            lines.append(f"  Name: {fence_exact(question['question_name'], 'question name')}")
         lines.append("  Question text (HTML):")
         lines.append(fence_untrusted(question.get("question_text") or "", "quiz question text"))
         for key, label in (
@@ -536,11 +509,11 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
             ("neutral_comments_html", "General feedback (HTML)"),
         ):
             if question.get(key):
-                lines.append(f"  {label}: {fence_untrusted_inline(question[key], 'question feedback')}")
+                lines.append(f"  {label}: {fence_exact(question[key], 'question feedback', is_html=key.endswith('_html'))}")
         if question.get("matching_answer_incorrect_matches"):
             lines.append(
                 "  Extra (distractor) matches: "
-                + fence_untrusted_inline(question["matching_answer_incorrect_matches"], "quiz distractors")
+                + fence_exact(question["matching_answer_incorrect_matches"], "quiz distractors")
             )
         answers = question.get("answers") or []
         lines.append(f"  Answers ({len(answers)}):")
@@ -699,8 +672,9 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         """Change a Classic quiz's settings, or publish or unpublish it.
 
         Only the arguments you pass change. Publishing makes the quiz visible to
-        students and is when Canvas rebuilds the copy they take; unpublishing is
-        refused once students have submitted. Two cases need two calls (preview,
+        students and is when Canvas rebuilds the copy they take (publishing an
+        already published quiz does not); unpublishing is refused once students
+        have submitted. Two cases need two calls (preview,
         then confirm with the token): changing a graded quiz to practice_quiz or
         survey (Canvas deletes its gradebook column and submissions), and
         changing hide_results or show_correct_answers after students have
@@ -836,14 +810,25 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
                 "and check those settings before retrying.",
             )
 
+        changed = [
+            (k, v) for k, v in sorted(fields.items()) if k == "access_code" or not _same(k, v, current.get(k))
+        ]
         lines = [
             f"✅ Updated quiz {fence_untrusted_inline(stored.get('title'), 'quiz title')} in {course_display}.",
             *_quiz_summary(stored),
-            "  Changed: " + ", ".join(
-                f"{k} → {_secret_free_value(k, v)}" if k in ("access_code", "published") else k
-                for k, v in sorted(fields.items())
-            ),
+            "  Changed: " + (", ".join(
+                f"{k} → {_secret_free_value(k, v)}" if k in ("access_code", "published") else k for k, v in changed
+            ) or "nothing (already as requested)"),
         ]
+        if published is True and current.get("published"):
+            lines.append(
+                f"  The quiz was already published, so this did not update the copy students take. {SNAPSHOT_RULE}"
+            )
+        if changed and current.get("published") and submissions is not False:
+            lines.append(
+                "  If a regrade was waiting for Save, this change dropped it: repeat update_quiz_question with the "
+                "same regrade_option, then click Save in Canvas."
+            )
         if published is True and not current.get("published"):
             lines.append("  Students can now see the quiz (subject to its availability dates).")
             if stored.get("quiz_type") in GRADED_QUIZ_TYPES:
@@ -922,7 +907,11 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
 
         response = await make_canvas_request("delete", f"/courses/{course_id}/quizzes/{quiz_id}")
         if isinstance(response, dict) and "error" in response:
-            return f"Error deleting quiz {shown_title}: {format_canvas_error(response['error'])}"
+            return write_failure(
+                f"deleting quiz {shown_title}", "the quiz deletion", response,
+                {"Course": course_display, "Quiz ID": quiz_id},
+                maybe="It may have been deleted. Check the course's quiz list before you retry.",
+            )
 
         listed = await quiz_is_listed(course_id, quiz_id)
         if listed is not False:

@@ -109,10 +109,10 @@ def test_parse_date_preserves_explicit_offset():
 
 @pytest.mark.parametrize("typed, end_of_day, expected", [
     # A date alone is the whole day in the configured zone.
-    ("2026-12-18", True, "2026-12-18T23:59:00-08:00"),
+    ("2026-12-18", True, "2026-12-18T23:59:59-08:00"),
     ("2026-12-18", False, "2026-12-18T00:00:00-08:00"),
-    ("12/18/2026", True, "2026-12-18T23:59:00-08:00"),
-    (" 2026-12-18 ", True, "2026-12-18T23:59:00-08:00"),
+    ("12/18/2026", True, "2026-12-18T23:59:59-08:00"),
+    (" 2026-12-18 ", True, "2026-12-18T23:59:59-08:00"),
     # A time without a zone is wall-clock time there, winter and summer.
     ("2026-12-18 17:30:00", True, "2026-12-18T17:30:00-08:00"),
     ("2026-12-18T17:30:00", True, "2026-12-18T17:30:00-08:00"),
@@ -120,9 +120,15 @@ def test_parse_date_preserves_explicit_offset():
     ("2026-07-01T17:30", True, "2026-07-01T17:30:00-07:00"),
     ("2026-12-18T00:00:00", True, "2026-12-18T00:00:00-08:00"),
     # An explicit zone always wins.
-    ("2026-12-19T07:59:00Z", True, "2026-12-19T07:59:00+00:00"),
-    ("2026-12-18T23:59:00-05:00", True, "2026-12-18T23:59:00-05:00"),
-    ("2026-12-18T23:59:00+0000", True, "2026-12-18T23:59:00+00:00"),
+    ("2026-12-19T07:30:00Z", True, "2026-12-19T07:30:00+00:00"),
+    ("2026-12-18T23:30:00-05:00", True, "2026-12-18T23:30:00-05:00"),
+    ("2026-12-18T23:30:00+0000", True, "2026-12-18T23:30:00+00:00"),
+    # A deadline at :59 gets :59 seconds, as in Canvas's own date form.
+    ("2026-12-18T23:59", True, "2026-12-18T23:59:59-08:00"),
+    ("2026-12-19T07:59:00Z", True, "2026-12-19T07:59:59+00:00"),
+    ("2026-12-18T23:59", False, "2026-12-18T23:59:00-08:00"),
+    # Canvas stores whole seconds. Never round up into the next day.
+    ("2026-12-18T23:59:59.999Z", True, "2026-12-18T23:59:59+00:00"),
 ])
 def test_parse_local_date_reads_typed_dates_in_the_configured_zone(monkeypatch, typed, end_of_day, expected):
     _require_zone("America/Los_Angeles")
@@ -144,3 +150,16 @@ def test_parse_local_date_is_utc_when_no_zone_is_configured(monkeypatch):
 def test_parse_date_still_reads_canvas_values_as_utc(monkeypatch):
     monkeypatch.setenv("TIMEZONE", "America/Los_Angeles")
     assert dates.parse_date("2026-12-18 10:00:00").isoformat() == "2026-12-18T10:00:00+00:00"
+
+
+@pytest.mark.parametrize("midnight", ["2026-12-19T00:00:00", "2026-12-19T00:00", "2026-12-19T08:00:00Z"])
+def test_midnight_deadlines_are_refused_but_midnight_openings_are_not(monkeypatch, midnight):
+    """Canvas moves a midnight due date to the END of that day, 24 hours later."""
+    _require_zone("America/Los_Angeles")
+    monkeypatch.setenv("TIMEZONE", "America/Los_Angeles")
+    for field in ("due_at", "lock_at"):
+        parsed, error = dates.typed_date(field, midnight)
+        assert parsed is None and "2026-12-18" in error and "2026-12-19" in error and field in error
+    for field in ("unlock_at", "delayed_post_at"):
+        parsed, error = dates.typed_date(field, midnight)
+        assert error is None and parsed is not None

@@ -12,7 +12,7 @@ from mcp.types import ToolAnnotations
 
 from ..core.cache import get_course_code, get_course_id
 from ..core.client import fetch_all_paginated_results, make_canvas_request
-from ..core.dates import format_date, invalid_date_error, parse_local_date
+from ..core.dates import format_date, typed_date
 from ..core.untrusted_content import (
     FENCE_LEAK_ERROR,
     contains_fence_markers,
@@ -24,28 +24,102 @@ from ..core.write_confirmation import (
     preview_with_token,
     redeem_confirmation,
 )
+from ..core.write_failure import may_have_written, write_failure
 
 _DELETE_MODULE_GUARD = ConfirmationGuard(nothing_done="Nothing was deleted.")
 _DELETE_MODULE_ITEM_GUARD = ConfirmationGuard(nothing_done="Nothing was deleted.")
 _PUBLISH_MODULE_GUARD = ConfirmationGuard(nothing_done="Nothing was changed.")
 _PREVIEW_ITEMS = 30
+# Work students open and are graded on. Always named in a preview, never cut.
+# New Quizzes are listed as Assignment or ExternalTool.
+_WORK_TYPES = frozenset({"Quiz", "Assignment", "Discussion", "ExternalTool"})
 
 
-def _publish_preview(module_id: str | int, changing: list[dict[str, Any]], published: bool) -> str:
-    effect = (
-        "become visible to students (subject to their own dates)" if published
-        else "be hidden from students, published quizzes and assignments included"
-    )
-    lines = [f"{'Publishing' if published else 'Unpublishing'} module {module_id} also makes {len(changing)} item(s) {effect}:"]
-    lines += [
-        f"  - {item.get('type', 'Item')}: {fence_untrusted_inline(item.get('title', ''), 'module item title')}"
-        for item in changing[:_PREVIEW_ITEMS]
+def _item_lines(items: list[dict[str, Any]], reasons: dict[Any, str] | None = None) -> list[str]:
+    work = [i for i in items if i.get("type") in _WORK_TYPES]
+    rest = [i for i in items if i.get("type") not in _WORK_TYPES]
+    lines = [
+        f"  - {i.get('type', 'Item')}: {fence_untrusted_inline(i.get('title', ''), 'module item title')}"
+        + (f" (scheduled for {format_date(i['publish_at'])}, may stay unpublished until then)" if i.get("publish_at") else "")
+        + (f" ({reasons[i.get('id')]})" if reasons and i.get("id") in reasons else "")
+        for i in work + rest[:_PREVIEW_ITEMS]
     ]
-    if len(changing) > _PREVIEW_ITEMS:
-        lines.append(f"  - and {len(changing) - _PREVIEW_ITEMS} more")
+    if len(rest) > _PREVIEW_ITEMS:
+        lines.append(f"  - and {len(rest) - _PREVIEW_ITEMS} more pages, files, links or headers")
+    return lines
+
+
+def _publish_plan(
+    module_id: str | int, live: bool, items: list[dict[str, Any]], published: bool
+) -> tuple[str | None, list[dict[str, Any]]]:
+    """The preview to show before (un)publishing a module, or None; and the items it names.
+
+    Canvas applies the change to every item, except that it keeps an item
+    published when it can't be unpublished, mostly because students submitted.
+    """
+    changing = [i for i in items if i.get("published") is not published]
+    lines: list[str] = []
     if published:
-        lines.append("  Canvas may notify students about newly published graded work.")
-    return "\n".join(lines)
+        # Published items of a hidden module open along with it.
+        held = [] if live else [i for i in items if i.get("published") is True]
+        if not changing and not any(i.get("type") in _WORK_TYPES for i in held):
+            return None, []
+        if changing:
+            lines += [f"Publishing module {module_id} also publishes {len(changing)} item(s):", *_item_lines(changing)]
+        if held:
+            lines += [
+                f"{len(held)} item(s) already published open to students with the module, unless another published "
+                "module already opened them:", *_item_lines(held),
+            ]
+        lines.append(
+            "  Students can then open them, subject to dates and prerequisites, and Canvas may notify them about "
+            "newly published graded work."
+        )
+        return "\n".join(lines), changing + held
+    kept = [i for i in changing if i.get("unpublishable") is False]
+    hidden = [i for i in changing if i not in kept]
+    if not hidden and not (live and kept):
+        return None, []
+    if hidden:
+        lines += [f"Unpublishing module {module_id} also hides {len(hidden)} item(s) from students:", *_item_lines(hidden)]
+    if kept:
+        lines += [
+            f"{len(kept)} item(s) stay published, because Canvas won't unpublish them (usually because students "
+            "have submitted). Students still see them listed, but can't open them while the module is hidden, unless "
+            "another published module holds them:", *_item_lines(kept),
+        ]
+    return "\n".join(lines), changing
+
+
+def _publish_result(
+    response: dict[str, Any], before: list[dict[str, Any]], after: Any, published: bool
+) -> str:
+    """What Canvas did not change, from reading the items again."""
+    if not isinstance(after, list):
+        return "  ⚠️  Could not read the items again. Check in Canvas which ones changed.\n"
+    known = {i.get("id") for i in before}
+    missed = [i for i in after if isinstance(i, dict) and i.get("id") in known and i.get("published") is not published]
+    if not missed:
+        return ""
+    reasons = {
+        w.get("id"): str(w["reason"]).replace("_", " ")
+        for w in response.get("publish_warning_items") or []
+        if isinstance(w, dict) and w.get("reason") not in (None, "unknown")
+    }
+    lines = [f"  ⚠️  {len(missed)} item(s) are still {'unpublished' if published else 'published'}:"]
+    lines += [f"  {line}" for line in _item_lines(missed, reasons)]
+    if not published:
+        lines.append("    Canvas keeps an item published when, for example, students have submitted to it.")
+    return "\n".join(lines) + "\n"
+
+
+def _unclear_write(what: str, response: Any) -> str | None:
+    """A warning when a write timed out or failed on Canvas's side: it may have happened."""
+    if not may_have_written(response):
+        return None
+    return write_failure(
+        what, what, response, {}, maybe="It may have been saved. Read the module and its items again before you retry.",
+    )
 
 
 def register_shared_module_tools(mcp: FastMCP) -> None:
@@ -249,9 +323,8 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
     ) -> str:
         """Create a module in a course.
 
-        Modules are published by default, so the module (and any published
-        items later added to it) is visible to students on creation, subject to
-        unlock_at and prerequisites; pass published=False to build it as a draft.
+        Canvas creates every module unpublished, whatever published says, so
+        students can't see it yet. Publish it with update_module.
 
         Args:
             course_identifier: Course code or Canvas ID
@@ -260,16 +333,17 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
             unlock_at: Unlock date/time, ISO 8601. Without a time zone it is local time; a date alone means 12 AM
             require_sequential_progress: Students must complete items in order
             prerequisite_module_ids: Comma-separated module IDs that must be completed first
-            published: Whether the module is published (default: True)
+            published: Has no effect in Canvas on creation; use update_module to publish
         """
         # Backstop for issue 239: never publish our provenance markers.
         if contains_fence_markers(name):
             return FENCE_LEAK_ERROR
 
-        unlock = parse_local_date(unlock_at) if unlock_at else None
-        if unlock_at and unlock is None:
-            # Creating it anyway would open the module to students at once.
-            return invalid_date_error("unlock_at", unlock_at)
+        unlock = None
+        if unlock_at:
+            unlock, date_error = typed_date("unlock_at", unlock_at)
+            if unlock is None:
+                return date_error or "Invalid date"
 
         course_id = await get_course_id(course_identifier)
 
@@ -305,6 +379,8 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
             use_form_data=True
         )
 
+        if unclear := _unclear_write("the new module", response):
+            return unclear
         if "error" in response:
             return f"Error creating module: {response['error']}"
 
@@ -326,6 +402,8 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
             result += f"  Unlocks: {format_date(response.get('unlock_at'))}\n"
         if require_sequential_progress:
             result += "  Sequential Progress: Required\n"
+        if not module_published:
+            result += "  Students can't see it until it is published with update_module.\n"
 
         return result
 
@@ -347,7 +425,8 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
         Publishing or unpublishing a module does the same to every item in it,
         draft quizzes and assignments included. When that changes any item, the
         first call returns a preview and a token; show it to the user, then call
-        again with the token. To publish single items, use update_module_item.
+        again with the token. Canvas keeps an item published once students have
+        submitted to it. To publish single items, use update_module_item.
 
         Args:
             course_identifier: Course code or Canvas ID
@@ -381,9 +460,9 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
             if unlock_at == "":
                 module_params["module[unlock_at]"] = ""
             else:
-                parsed_date = parse_local_date(unlock_at)
+                parsed_date, date_error = typed_date("unlock_at", unlock_at)
                 if parsed_date is None:
-                    return invalid_date_error("unlock_at", unlock_at)
+                    return date_error or "Invalid date"
                 module_params["module[unlock_at]"] = parsed_date.isoformat()
 
         if require_sequential_progress is not None:
@@ -407,26 +486,27 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
         # Convert module_params dict to list of tuples and append prereq tuples
         form_data = list(module_params.items()) + prereq_tuples
 
+        items: list[dict[str, Any]] = []
+        items_path = f"/courses/{course_id}/modules/{module_id}/items"
         if published is not None:
             # Canvas publishes or unpublishes every item along with the module,
             # draft quizzes and assignments included, so show which ones change.
-            items = await fetch_all_paginated_results(
-                f"/courses/{course_id}/modules/{module_id}/items", {"per_page": 100}
-            )
-            if not isinstance(items, list):
+            module = await make_canvas_request("get", f"/courses/{course_id}/modules/{module_id}")
+            listed = await fetch_all_paginated_results(items_path, {"per_page": 100})
+            if not isinstance(module, dict) or "error" in module or not isinstance(listed, list):
                 return (
                     "❌ Could not check which items in the module would change, so nothing was written. Retry."
                 )
-            changing = [i for i in items if isinstance(i, dict) and i.get("published") is not published]
-            if changing:
+            items = [i for i in listed if isinstance(i, dict)]
+            preview, named = _publish_plan(module_id, module.get("published") is True, items, published)
+            if preview:
                 fingerprint = _PUBLISH_MODULE_GUARD.fingerprint(
-                    "update_module", str(course_id), str(module_id), repr(form_data),
-                    *sorted(str(i.get("id")) for i in changing),
+                    "update_module", str(course_id), str(module_id), repr(form_data), str(module.get("published")),
+                    *sorted(f"{i.get('id')}:{i.get('published')}:{i.get('unpublishable')}" for i in named),
                 )
                 if not confirmation_token:
                     return preview_with_token(
-                        _PUBLISH_MODULE_GUARD, fingerprint, "update_module",
-                        _publish_preview(module_id, changing, published),
+                        _PUBLISH_MODULE_GUARD, fingerprint, "update_module", preview,
                         action="publish" if published else "unpublish",
                     )
                 if error := redeem_confirmation(_PUBLISH_MODULE_GUARD, confirmation_token, fingerprint):
@@ -438,6 +518,8 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
             data=form_data,
             use_form_data=True
         )
+        if unclear := _unclear_write("the module update", response):
+            return unclear
 
         if "error" in response:
             return f"Error updating module: {response['error']}"
@@ -459,6 +541,10 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
             result += f"  Unlocks: {format_date(response.get('unlock_at'))}\n"
         if response.get("require_sequential_progress"):
             result += "  Sequential Progress: Required\n"
+        if items:
+            result += _publish_result(
+                response, items, await fetch_all_paginated_results(items_path, {"per_page": 100}), bool(published)
+            )
 
         return result
 
@@ -637,6 +723,8 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
             use_form_data=True
         )
 
+        if unclear := _unclear_write("the new module item", response):
+            return unclear
         if "error" in response:
             return f"Error adding module item: {response['error']}"
 
@@ -767,6 +855,8 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
             use_form_data=True
         )
 
+        if unclear := _unclear_write("the module item update", response):
+            return unclear
         if "error" in response:
             return f"Error updating module item: {response['error']}"
 

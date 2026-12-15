@@ -17,8 +17,10 @@ from ..core.quiz_question_schema import (
     AnyQuestion,
     QuizQuestionInput,
     differences,
+    formatting_changes,
     plain,
     sent_view,
+    shows_something,
     stored_view,
     strings,
     to_canvas,
@@ -39,6 +41,7 @@ from ..core.write_confirmation import (
     redeem_confirmation,
     unconfirmed_write_warning,
 )
+from ..core.write_failure import write_failure
 from .quizzes import (
     STEM_PREVIEW_CHARS,
     _course_label,
@@ -46,9 +49,9 @@ from .quizzes import (
     _question_sha256,
     _resolve,
     _submissions_label,
+    fence_exact,
     fetch_quiz,
     missing_quiz_error,
-    write_failure,
 )
 
 _UPDATE_QUESTION_GUARD = ConfirmationGuard(nothing_done="Nothing was changed.")
@@ -64,15 +67,20 @@ SAVE_WARNING = (
 def _input_error(question: AnyQuestion) -> str | None:
     if any(contains_fence_markers(text) for _, text in strings(question.model_dump())):
         return FENCE_LEAK_ERROR
-    if not plain(question.question_text) and "<img" not in question.question_text.lower():
-        return "❌ question_text has no visible text. Nothing was written."
-    return unescaped_code_error(question)
+    if error := unescaped_code_error(question):
+        return error
+    if not shows_something(question.question_text):
+        return "❌ question_text shows nothing to students. Nothing was written."
+    for answer in getattr(question, "answers", []):
+        if getattr(answer, "html", None) and not shows_something(answer.html):
+            return "❌ An answer's html shows nothing to students. For code, use text. Nothing was written."
+    return None
 
 
 def _stem(question: dict[str, Any]) -> str:
     stem = plain(question.get("question_text"))
     stem = stem[:STEM_PREVIEW_CHARS] + ("…" if len(stem) > STEM_PREVIEW_CHARS else "")
-    return fence_untrusted_inline(stem, "question text")
+    return fence_exact(stem, "question text")
 
 
 def _question_lines(question: dict[str, Any]) -> list[str]:
@@ -94,9 +102,16 @@ def _bracket_note(question: AnyQuestion) -> list[str]:
     return [f"  Note: {shown} in the text has no answer, so Canvas shows it as plain text, not a blank."]
 
 
+def _changed(new: dict[str, Any], old: dict[str, Any], new_raw: dict[str, Any], old_raw: dict[str, Any]) -> str:
+    """Changed fields; those that read the same but differ in their HTML are marked."""
+    fields = differences(new, old)
+    subtle = [f"{f} (formatting or spacing only)" for f in formatting_changes(new_raw, old_raw) if f not in fields]
+    return ", ".join(fields + subtle)
+
+
 def _change_lines(current: dict[str, Any], payload: dict[str, Any]) -> list[str]:
     """What an update changes, for the preview: fields, correctness flips, removed answers."""
-    lines = ["  Changes: " + (", ".join(differences(sent_view(payload), stored_view(current))) or "none")]
+    lines = ["  Changes: " + (_changed(sent_view(payload), stored_view(current), payload, current) or "none")]
     sent = {a["id"]: a for a in payload["answers"] if "id" in a}
     for old in current.get("answers") or []:
         new = sent.get(old.get("id"))
@@ -267,7 +282,7 @@ def register_educator_quiz_question_tools(mcp: FastMCP) -> None:
             quiz_id: Classic quiz ID
             question_id: Question ID (from list_quiz_questions)
             question: The complete new question
-            regrade_option: Required once students may have submitted. no_regrade keeps scores; current_and_previous_correct credits the old and new correct answers; current_correct_only credits only the new one; full_credit gives everyone full points. Only no_regrade works outside multiple_choice, true_false and multiple_answers
+            regrade_option: Required once students may have submitted. no_regrade keeps scores and cancels a regrade still waiting for Save; current_and_previous_correct credits the old and new correct answers; current_correct_only credits only the new one; full_credit gives everyone full points. Only no_regrade works outside multiple_choice, true_false and multiple_answers
             expect_question_sha256: question_sha256 when you read it; refuse if it changed
             confirmation_token: Token from the preview, when one was required
         """
@@ -303,13 +318,15 @@ def register_educator_quiz_question_tools(mcp: FastMCP) -> None:
                     "❌ Students may have already submitted this quiz. Ask the user how to treat their scores, "
                     "then pass regrade_option. Nothing was written."
                 )
-            if regrade_option != "no_regrade":
-                if question.question_type not in REGRADABLE_TYPES:
-                    return (
-                        f"❌ Canvas can't regrade {question.question_type} questions. Pass "
-                        "regrade_option='no_regrade' and adjust scores in SpeedGrader. Nothing was written."
-                    )
+            if question.question_type in REGRADABLE_TYPES:
+                # Sent for no_regrade too: without it, a regrade chosen earlier
+                # for this question would still run at the next Save.
                 payload["regrade_option"] = regrade_option
+            elif regrade_option != "no_regrade":
+                return (
+                    f"❌ Canvas can't regrade {question.question_type} questions. Pass "
+                    "regrade_option='no_regrade' and adjust scores in SpeedGrader. Nothing was written."
+                )
             fingerprint = _UPDATE_QUESTION_GUARD.fingerprint(
                 "update_quiz_question", course_id, str(quiz_id), str(question_id), sha, str(submissions),
                 json.dumps(payload, sort_keys=True), regrade_option,
@@ -321,7 +338,8 @@ def register_educator_quiz_question_tools(mcp: FastMCP) -> None:
                     f"  Submissions: {_submissions_label(quiz)}",
                     *_change_lines(current, payload),
                     f"  Regrade: {regrade_option}"
-                    + ("" if regrade_option == "no_regrade" else " (runs when the quiz is saved in Canvas; changes scores)"),
+                    + (" (also cancels a regrade chosen for this question since the last Save)"
+                       if regrade_option == "no_regrade" else " (runs when the quiz is saved in Canvas; changes scores)"),
                 ])
                 return preview_with_token(
                     _UPDATE_QUESTION_GUARD, fingerprint, "update_quiz_question", preview, action="update"
@@ -339,19 +357,22 @@ def register_educator_quiz_question_tools(mcp: FastMCP) -> None:
         stored, warning = await confirm_stored(course_id, quiz_id, question_id, payload, "the question update")
         if warning:
             return warning
-        changed = differences(stored_view(stored), stored_view(current))
+        changed = _changed(stored_view(stored), stored_view(current), stored, current)
         lines = [
             f"✅ Updated question {question_id} in quiz {fence_untrusted_inline(quiz.get('title'), 'quiz title')} "
             f"in {await _course_label(course_id, course_identifier)}.",
             *_question_lines(stored),
-            f"  Changed: {', '.join(changed) or 'nothing (already as requested)'}",
+            f"  Changed: {changed or 'nothing (already as requested)'}",
             *_bracket_note(question),
             f"  question_sha256: {_question_sha256(stored)}",
         ]
         if quiz.get("published"):
             lines.append(SAVE_WARNING)
-        if "regrade_option" in payload:
-            lines.append(f"  Regrade {regrade_option} is queued; Canvas runs it when the quiz is saved.")
+        if payload.get("regrade_option", "no_regrade") != "no_regrade":
+            lines.append(
+                f"  Regrade {regrade_option} is queued. Click Save in Canvas before changing any setting of this quiz "
+                "or its assignment, dates included: a settings change drops the regrade."
+            )
         lines.append("  Verified by reading the question back from Canvas.")
         return "\n".join(lines)
 
@@ -407,7 +428,11 @@ def register_educator_quiz_question_tools(mcp: FastMCP) -> None:
             "delete", f"/courses/{course_id}/quizzes/{quiz_id}/questions/{question_id}"
         )
         if isinstance(response, dict) and "error" in response:
-            return f"Error deleting question {question_id}: {format_canvas_error(response['error'])}"
+            return write_failure(
+                f"deleting question {question_id}", "the question deletion", response,
+                {"Quiz ID": quiz_id, "Question ID": question_id},
+                maybe="It may have been deleted. List the quiz's questions before you retry.",
+            )
         remaining = await list_questions(course_id, quiz_id)
         if remaining is None or any(str(q.get("id")) == str(int(question_id)) for q in remaining):
             return unconfirmed_write_warning(

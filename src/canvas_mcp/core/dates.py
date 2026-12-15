@@ -113,12 +113,14 @@ _ISO_DATE_TIME = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
 
 
 def parse_local_date(value: str | None, *, end_of_day: bool = False) -> datetime.datetime | None:
-    """Parse a date a person typed, to send to Canvas.
+    """Parse a date a person typed, to send to Canvas. See ``typed_date`` for tools.
 
     An explicit zone is kept. Without one, the value is wall-clock time in the
     configured ``TIMEZONE``; ``parse_date`` would read it as UTC, which turns
     "due 2026-12-18" into Dec 17, 4 PM in Los Angeles. A date alone means the
-    end of that day (11:59 PM) for a deadline and its start otherwise.
+    end of that day for a deadline and its start otherwise. A deadline in a
+    minute ending in :59 gets :59 seconds, as Canvas's own date form does:
+    Canvas marks work handed in at 11:59:30 late against an 11:59:00 due date.
 
     Returns None when the value can't be read; callers must refuse it.
     """
@@ -128,7 +130,7 @@ def parse_local_date(value: str | None, *, end_of_day: bool = False) -> datetime
             day = datetime.datetime.strptime(text, fmt)
         except ValueError:
             continue
-        time = datetime.time(23, 59) if end_of_day else datetime.time(0, 0)
+        time = datetime.time(23, 59, 59) if end_of_day else datetime.time(0, 0)
         return datetime.datetime.combine(day.date(), time, tzinfo=_output_tz())
 
     parsed: datetime.datetime | None = None
@@ -143,16 +145,36 @@ def parse_local_date(value: str | None, *, end_of_day: bool = False) -> datetime
                 parsed = datetime.datetime.strptime(text, fmt)
             except ValueError:
                 continue
-    if parsed is not None and parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=_output_tz())
-    return parsed
+    if parsed is None:
+        return None
+    parsed = parsed.replace(microsecond=0)  # Canvas stores whole seconds
+    if end_of_day and parsed.minute == 59 and parsed.second == 0:
+        parsed = parsed.replace(second=59)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=_output_tz())
 
 
-def invalid_date_error(field: str, value: str) -> str:
-    return (
-        f"Invalid date format for {field}: '{value}'. Use ISO 8601 (e.g. '2026-01-26T23:59:00-08:00', or "
-        "'2026-01-26' for the whole day). Nothing was written."
-    )
+# Deadlines: a date alone means the end of that day, and midnight is refused.
+_DEADLINE_FIELDS = frozenset({"due_at", "lock_at"})
+
+
+def typed_date(field: str, value: str) -> tuple[datetime.datetime | None, str | None]:
+    """The date to send for ``field``, or the error to return before any write."""
+    deadline = field in _DEADLINE_FIELDS
+    parsed = parse_local_date(value, end_of_day=deadline)
+    if parsed is None:
+        return None, (
+            f"Invalid date format for {field}: '{value}'. Use ISO 8601 (e.g. '2026-01-26T23:59:59-08:00', or "
+            "'2026-01-26' for the whole day). Nothing was written."
+        )
+    local = parsed.astimezone(_output_tz())
+    if deadline and (local.hour, local.minute, local.second) == (0, 0, 0):
+        day, before = local.date(), local.date() - datetime.timedelta(days=1)
+        return None, (
+            f"Invalid date for {field}: '{value}' is midnight at the start of {day}, which is easy to misread, and "
+            f"Canvas moves it to the end of {day} for assignments and discussions. Use '{before}' to end "
+            f"with {before}, or '{day}' to include all of {day}. Nothing was written."
+        )
+    return parsed, None
 
 
 def format_date(date_str: str | None) -> str:

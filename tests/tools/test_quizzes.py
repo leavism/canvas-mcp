@@ -196,7 +196,7 @@ async def test_create_quiz_is_always_unpublished_and_sends_canvas_fields(tools, 
     assert sent["time_limit"] == 20
     assert sent["allowed_attempts"] == -1
     assert sent["hide_results"] is None  # "never" is Canvas's null
-    assert sent["due_at"].startswith("2026-12-20T23:59:00")
+    assert sent["due_at"].startswith("2026-12-20T23:59:59")
     assert "✅" in result and "Unpublished" in result
 
 
@@ -455,7 +455,7 @@ async def test_update_canvas_error_is_reported(tools, canvas):
     canvas.fail["put"] = {"error": "HTTP error: 403, Details: secret-ish body"}
     result = await tools["update_quiz"](COURSE, 501, title="x")
     assert result.startswith("Error updating quiz: HTTP error: 403")
-    assert "secret-ish" not in result
+    assert "secret-ish" in result and "UNTRUSTED CANVAS CONTENT" in result  # Canvas uses 403 for more than permissions
 
 
 # ---------------------------------------------------------------------------
@@ -655,3 +655,55 @@ async def test_unknown_outcome_says_it_may_have_been_saved(tools, canvas, method
     canvas.fail[method] = RequestFailure("HTTP error: 502, Text: bad gateway", WriteOutcome.MAY_HAVE_WRITTEN)
     result = await call(tools)
     assert "may have been saved" in result and not result.startswith("Error")
+
+
+@pytest.mark.asyncio
+async def test_stored_access_code_is_redacted_from_errors_too(tools, canvas):
+    from canvas_mcp.core.write_outcome import RequestFailure, WriteOutcome
+
+    canvas.quizzes[501]["access_code"] = SECRET
+    canvas.fail["put"] = RequestFailure(f"HTTP error: 422, Details: {{'quiz': '{SECRET}'}}", WriteOutcome.REJECTED)
+    result = await tools["update_quiz"](COURSE, 501, title="x")
+    assert "Reason" in result and SECRET not in result
+
+
+@pytest.mark.asyncio
+async def test_republishing_does_not_claim_students_got_the_edits(tools, canvas):
+    canvas.quizzes[501]["published"] = True
+    result = await tools["update_quiz"](COURSE, 501, published=True)
+    assert "published →" not in result and "already published" in result and "click Save" in result
+
+
+@pytest.mark.asyncio
+async def test_only_real_changes_are_listed(tools, canvas):
+    result = await tools["update_quiz"](COURSE, 501, title="Week 5 Review", time_limit=15)
+    assert "Changed: time_limit\n" in result
+
+
+@pytest.mark.asyncio
+async def test_settings_change_warns_about_a_waiting_regrade(tools, canvas):
+    assert "regrade" not in await tools["update_quiz"](COURSE, 501, title="A")
+    canvas.quizzes[501].update(published=True, unpublishable=False)
+    assert "repeat update_quiz_question" in await tools["update_quiz"](COURSE, 501, title="B")
+
+
+@pytest.mark.asyncio
+async def test_fractional_seconds_are_not_a_false_alarm(tools, canvas):
+    assert "✅" in await tools["update_quiz"](COURSE, 501, due_at="2026-12-18T22:15:30.999Z")
+    assert canvas.quizzes[501]["due_at"] == "2026-12-18T22:15:30+00:00"
+
+
+@pytest.mark.asyncio
+async def test_timed_out_delete_says_maybe(tools, canvas):
+    from canvas_mcp.core.write_outcome import RequestFailure, WriteOutcome
+
+    token = token_from(await tools["delete_quiz_with_confirmation"](COURSE, 501))
+    canvas.fail["delete"] = RequestFailure("Request failed: ", WriteOutcome.MAY_HAVE_WRITTEN)
+    result = await tools["delete_quiz_with_confirmation"](COURSE, 501, confirmation_token=token)
+    assert "may have been deleted" in result and not result.startswith("Error")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("html", ['<p>Open <a href="http://[server-ip]:8080/">it</a></p>', '<img src="http://[::zz]/a.png">'])
+async def test_malformed_links_do_not_crash_after_the_write(tools, canvas, html):
+    assert "✅" in await tools["update_quiz"](COURSE, 501, description=html)
