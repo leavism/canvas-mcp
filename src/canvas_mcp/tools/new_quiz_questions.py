@@ -11,6 +11,7 @@ stores many wrong shapes without an error.
 
 import asyncio
 import functools
+import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
@@ -35,7 +36,7 @@ from ..core.new_quiz_schema import (
     question_type,
     to_item,
 )
-from ..core.quiz_question_schema import strings
+from ..core.quiz_question_schema import HTML_FIELDS, strings
 from ..core.untrusted_content import (
     FENCE_LEAK_ERROR,
     contains_fence_markers,
@@ -133,6 +134,21 @@ def _kept_lines(question: AnyNewQuestion, stored: dict[str, Any]) -> list[str]:
         f"  Kept {field}: {fence_untrusted_inline(compact_json(view[field]), 'quiz answer')} Pass [] to remove them."
         for field in ("distractors", "word_bank_extras")
         if field in type(question).model_fields and getattr(question, field) is None and view.get(field)
+    ]
+
+
+_ENTITY = re.compile(r"&(?:lt|gt|amp|quot|apos|nbsp|#\d{1,7}|#x[0-9a-f]{1,6});", re.IGNORECASE)
+
+
+def _entity_note(question: AnyNewQuestion) -> list[str]:
+    """Plain-text answers that were escaped like HTML: students would see the ``&lt;`` itself."""
+    texts = [t for field, t in strings(question.model_dump()) if field not in HTML_FIELDS and field not in ("title", "grading_notes")]
+    found = [t for t in texts if _ENTITY.search(t)]
+    if not found:
+        return []
+    return [
+        f"  ⚠️  Students see {fence_untrusted_inline(compact_json(found[:5]), 'quiz answer')} exactly like that, because these "
+        "fields are plain text. If you meant < and >, send the question again with the plain characters."
     ]
 
 
@@ -291,7 +307,7 @@ def register_new_quiz_question_tools(mcp: FastMCP) -> None:
             if not fields and formatting_changes(clean_item(payload), stored):
                 lines.append("  Canvas kept its own HTML. It reads the same but is formatted differently from yours.")
             lines += _kept_lines(question, stored)
-        lines += [*_marker_note(question), *_regex_note(question)]
+        lines += [*_entity_note(question), *_marker_note(question), *_regex_note(question)]
         if position is not None and after.index(stored) + 1 != position:
             lines.append(f"  ⚠️  You asked for place {position}. Drag the question into place in Canvas.")
         lines += [

@@ -936,3 +936,18 @@ def test_answers_nobody_can_type_are_refused(answer):
 def test_an_escaped_backtick_counts_too():
     with pytest.raises(ValidationError, match="backtick"):
         ADAPTER.validate_python(blanks("&#96;date&#96; runs [a]", {"name": "a", "kind": "text", "answers": ["date"]}))
+
+
+@pytest.mark.asyncio
+async def test_escaped_code_in_plain_text_answers_is_pointed_out(call, canvas):  # noqa: F811
+    for question in (
+        blanks("&lt;p&gt; [a]", dropdown("a", ["Set&lt;String&gt;", "int"], "int")),
+        {**CAT, "categories": [{"name": "Generic &lt;T&gt;", "items": ["int"]}]},
+        {**VALID["matching"], "pairs": [{"left": "a &amp; b", "right": "c"}]},
+        {**MC, "answers": [{"text": "a &#60; b", "correct": True}, {"html": "a &lt; b", "correct": False}]},
+    ):
+        result = await call("save_new_quiz_question", question=question)
+        assert "✅" in result and "exactly like that" in result, result
+    for kind in VALID:
+        result = await call("save_new_quiz_question", question={**VALID[kind], "general_feedback": "a &lt; b"}, allow_duplicate=True)
+        assert "✅" in result and "exactly like that" not in result

@@ -10,6 +10,8 @@ From Canvas's docs and real stored questions (read 2026-12-15):
   keeps no names, so reading a question makes up [blank1], [blank2] and so on.
 - ``working_item_body`` repeats the text with each answer in backticks, for
   Canvas's editor. A backtick anywhere else would be taken for a blank.
+- Dropdown options, word bank words, categories and items are plain text:
+  ``List<String>`` shows as written (checked in a preview on 2026-12-15).
 - The scoring method belongs to each blank. Only "close enough" can ignore
   capitals.
 - Categorization is documented as all or nothing. The editor also offers
