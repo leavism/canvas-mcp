@@ -5,7 +5,9 @@ the ID of its Canvas assignment. Question tools are in ``new_quiz_questions.py``
 and the question formats in ``core/new_quiz_schema.py``.
 
 How it differs from Classic Quizzes, and what these tools do about it (from
-Canvas's docs and other projects' reports, gathered 2026-12-14):
+Canvas's docs and other projects' reports, gathered 2026-12-14; creating,
+changing and deleting were checked on a real Canvas on 2026-12-15, publishing
+was not):
 
 - There is no Save step: an edit to a published quiz reaches students at once.
   So content and settings change only while the quiz is unpublished.
@@ -1015,10 +1017,9 @@ def register_educator_new_quiz_tools(mcp: FastMCP) -> None:
         if error := redeem_confirmation(_DELETE_NEW_QUIZ_GUARD, confirmation_token, fingerprint):
             return error
 
-        # Through the quiz API: deleting the assignment can leave an orphan quiz behind.
-        response = await make_canvas_request(
-            "delete", f"/courses/{opened.course_id}/quizzes/{quiz_id}", api_root="quiz"
-        )
+        # Through the assignment, as Canvas's own Delete button does. The quiz
+        # API's delete answered 502 and did nothing (checked live 2026-12-15).
+        response = await make_canvas_request("delete", f"/courses/{opened.course_id}/assignments/{quiz_id}")
         failed = isinstance(response, dict) and "error" in response
         facts = {"Course": opened.course, "Quiz ID": quiz_id}
         if failed and not may_have_written(response):

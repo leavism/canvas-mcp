@@ -1308,8 +1308,8 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
 
         if _is_new_quiz(assignment):
             return (
-                f"❌ Assignment {assignment_id} is a New Quiz. Deleting only its assignment can leave the quiz behind, so "
-                "use delete_new_quiz, which also makes a backup. Nothing was deleted."
+                f"❌ Assignment {assignment_id} is a New Quiz. Use delete_new_quiz, which checks it first and makes a "
+                "backup. Nothing was deleted."
             )
 
         name = assignment.get("name", "Unknown")

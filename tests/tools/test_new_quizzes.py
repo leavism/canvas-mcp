@@ -200,6 +200,10 @@ class FakeService:
         record = self.assignments.get(quiz_id)
         if record is None:
             return reply(404, {"errors": [{"message": "The specified resource does not exist."}]})
+        if method == "DELETE":
+            del self.assignments[quiz_id]
+            self.quizzes.pop(quiz_id, None)
+            return reply(200, {**record, "workflow_state": "deleted"})
         if method == "PUT":
             sent = body["assignment"]
             if sent.get("published") is False and record.get("has_submitted_submissions"):
@@ -244,7 +248,7 @@ class FakeService:
             self.apply(quiz, body["quiz"])
             self.sync(quiz_id)
         elif method == "DELETE":
-            del self.quizzes[quiz_id], self.assignments[quiz_id]
+            return reply(502, {"message": "Bad Gateway"})  # what a real Canvas answered, every time
         return reply(200, quiz)
 
     def item(self, method: str, quiz_id: str, item_id: str | None, body: Any, request: httpx.Request) -> httpx.Response:
@@ -770,7 +774,7 @@ async def test_errors_from_the_quiz_service_are_explained(call, canvas):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_delete_previews_with_a_backup_then_deletes_through_the_quiz_api(call, canvas):
+async def test_delete_previews_with_a_backup_then_deletes_as_canvas_does(call, canvas):
     quiz_settings(canvas).update(require_student_access_code=True, student_access_code=SECRET)
     canvas.add_item(entry={"interaction_type_slug": "essay", "item_body": "<p>Explain recursion</p>", "id": "77",
                            "scoring_data": {"value": "notes"}, "scoring_algorithm": "None"})
@@ -782,13 +786,13 @@ async def test_delete_previews_with_a_backup_then_deletes_through_the_quiz_api(c
     assert canvas.writes() == []
     result = await call("delete_new_quiz", require_title_match="Week 5 Review", confirmation_token=token_from(preview))
     assert "✅" in result and [w[:2] for w in canvas.writes()] == [
-        ("DELETE", f"/api/quiz/v1/courses/{COURSE}/quizzes/{QUIZ}")]
+        ("DELETE", f"/api/v1/courses/{COURSE}/assignments/{QUIZ}")]
 
 
 @pytest.mark.asyncio
 async def test_delete_is_not_confirmed_while_anything_is_left(call, canvas):
     token = token_from(await call("delete_new_quiz"))
-    canvas.before[("DELETE", f"/quizzes/{QUIZ}")] = reply(502, {"message": "Bad Gateway"})
+    canvas.before[("DELETE", f"/assignments/{QUIZ}")] = reply(502, {"message": "Bad Gateway"})
     result = await call("delete_new_quiz", confirmation_token=token)
     assert "still shows it" in result and "✅" not in result
 
@@ -800,7 +804,7 @@ async def test_delete_after_a_bad_gateway_that_worked(call, canvas):
         return reply(502, {"message": "Bad Gateway"})
 
     token = token_from(await call("delete_new_quiz"))
-    canvas.before[("DELETE", f"/quizzes/{QUIZ}")] = gone
+    canvas.before[("DELETE", f"/assignments/{QUIZ}")] = gone
     assert "✅" in await call("delete_new_quiz", confirmation_token=token)
 
 
@@ -850,7 +854,7 @@ async def test_update_assignment_writes_nothing_when_the_type_is_unknown(call, c
 @pytest.mark.asyncio
 async def test_delete_assignment_refuses_a_new_quiz(call, canvas):
     result = await call("delete_assignment_with_confirmation")
-    assert "use delete_new_quiz" in result and "PREVIEW" not in result
+    assert "Use delete_new_quiz" in result and "PREVIEW" not in result
 
 
 # ---------------------------------------------------------------------------
@@ -956,7 +960,7 @@ async def test_delete_says_when_the_assignment_could_not_be_checked(call, canvas
     def delete(_request):
         canvas.before[("GET", f"/assignments/{QUIZ}")] = reply(500, {})
 
-    canvas.before[("DELETE", f"/quizzes/{QUIZ}")] = delete
+    canvas.before[("DELETE", f"/assignments/{QUIZ}")] = delete
     assert "could not be checked" in await call("delete_new_quiz", confirmation_token=token)
 
 
