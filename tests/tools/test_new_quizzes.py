@@ -45,7 +45,7 @@ ENTRY_KEYS = {
 ALGORITHMS = {
     "choice": {"Equivalence", "VaryPointsByAnswer"}, "multi-answer": {"AllOrNothing", "PartialScore"},
     "true-false": {"Equivalence"}, "matching": {"DeepEquals", "PartialDeep"}, "ordering": {"DeepEquals"},
-    "numeric": {"Numeric"}, "essay": {"None"},
+    "numeric": {"Numeric"}, "essay": {"None"}, "rich-fill-blank": {"MultipleMethods"}, "categorization": {"Categorization"},
 }
 
 
@@ -148,6 +148,10 @@ class FakeService:
             errors["scoring_data"] = ["can't be blank"]
         elif slug == "choice" and not isinstance(scoring["value"], str):
             errors["scoring_data"] = ["Invalid Scoring Data: did not match the following type: string"]
+        elif slug == "rich-fill-blank":
+            for row in scoring["value"]:
+                if row["scoring_algorithm"] == "TextCloseEnough" and row["scoring_data"]["edit_distance"] < 1:
+                    errors["scoring_data"] = ["edit_distance"]
         elif slug == "numeric":
             for row in scoring["value"]:
                 numbers = [v for k, v in row.items() if k in ("value", "start", "end", "margin", "precision")]

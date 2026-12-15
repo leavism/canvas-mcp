@@ -25,14 +25,33 @@ a real Canvas on 2026-12-15:
 
 import copy
 import re
-import uuid
 from decimal import Decimal, InvalidOperation
 from html import escape
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, Field, model_validator
 
 from .html import iter_html_tags, unescape_html
+from .new_quiz_base import (
+    OptionId,
+    Parts,
+    PlainText,
+    _dict,
+    _listed,
+    _new_id,
+    _NewQuestion,
+    _rows,
+)
+from .new_quiz_blanks import (
+    NewCategorization,
+    NewFillInTheBlank,
+    blank_parts,
+    blanks_view,
+    categories_view,
+    category_parts,
+    shown_body,
+    uncovered,
+)
 from .quiz_question_schema import (
     _LINKED,
     _THEME_END,
@@ -49,9 +68,6 @@ from .quiz_question_schema import (
 )
 from .untrusted_content import fence_untrusted_inline
 
-OptionId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
-PlainText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_000)]
-
 
 def _exact(value: Decimal) -> Decimal:
     """Decimal arithmetic keeps 28 digits; the size limit stops 1e1000000 from becoming a million characters."""
@@ -62,9 +78,6 @@ def _exact(value: Decimal) -> Decimal:
 
 # Exact, unlike a float: 9223372036854775807 would be saved as ...776000.
 Number = Annotated[Decimal, Field(allow_inf_nan=False), AfterValidator(_exact)]
-Calculator = Literal["none", "basic", "scientific"]
-
-
 class _Option(_Strict):
     text: Text | None = None
     html: Text | None = None
@@ -119,16 +132,6 @@ class NewPreciseNumber(_Strict):
 
 
 NewNumericalAnswer = Annotated[NewExactNumber | NewNumberRange | NewPreciseNumber, Field(discriminator="kind")]
-
-
-class _NewQuestion(_Strict):
-    question_text: Text
-    points: Annotated[float, Field(gt=0, le=1000, allow_inf_nan=False)]
-    title: Annotated[str, Field(max_length=255)] | None = Field(default=None, description="Students don't see it")
-    correct_feedback: Feedback | None = None
-    incorrect_feedback: Feedback | None = None
-    general_feedback: Feedback | None = None
-    calculator: Calculator | None = None
 
 
 def _check_choices(answers: list[NewChoice]) -> None:
@@ -215,16 +218,19 @@ class NewEssay(_NewQuestion):
 
 
 NewQuizQuestionInput = Annotated[
-    NewMultipleChoice | NewMultipleAnswers | NewTrueFalse | NewMatching | NewOrdering | NewNumerical | NewEssay,
+    NewMultipleChoice | NewMultipleAnswers | NewTrueFalse | NewFillInTheBlank | NewMatching | NewCategorization
+    | NewOrdering | NewNumerical | NewEssay,
     Field(discriminator="question_type"),
 ]
 AnyNewQuestion = (
-    NewMultipleChoice | NewMultipleAnswers | NewTrueFalse | NewMatching | NewOrdering | NewNumerical | NewEssay
+    NewMultipleChoice | NewMultipleAnswers | NewTrueFalse | NewFillInTheBlank | NewMatching | NewCategorization
+    | NewOrdering | NewNumerical | NewEssay
 )
 
 SLUGS = {
     "multiple_choice": "choice", "multiple_answers": "multi-answer", "true_false": "true-false",
     "matching": "matching", "ordering": "ordering", "numerical": "numeric", "essay": "essay",
+    "fill_in_the_blank": "rich-fill-blank", "categorization": "categorization",
 }
 QUESTION_TYPES = {slug: name for name, slug in SLUGS.items()}
 
@@ -266,10 +272,6 @@ def _snake(value: Any) -> Any:
     if isinstance(value, list):
         return [_snake(v) for v in value]
     return value
-
-
-def _dict(value: Any) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
 
 
 def _clean_strings(value: Any) -> Any:
@@ -318,10 +320,11 @@ def stored_choices(entry: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def answer_ids(item: dict[str, Any]) -> set[str]:
-    """IDs of the answers or pairs of a question that has them."""
+    """IDs of the answers, pairs, blanks or items of a question that has them."""
     entry = _dict(item.get("entry"))
-    pairs = _rows(_dict(entry.get("interaction_data")).get("questions"))
-    return {str(row.get("id")) for row in [*stored_choices(entry), *pairs]}
+    data = _dict(entry.get("interaction_data"))
+    rows = [*stored_choices(entry), *_rows(data.get("questions")), *_rows(data.get("blanks"))]
+    return {str(row.get("id")) for row in rows} | set(map(str, _dict(data.get("distractors"))))
 
 
 def question_type(item: dict[str, Any]) -> str:
@@ -346,7 +349,7 @@ def edit_refusal(item: dict[str, Any]) -> str | None:
         return f"these tools don't cover its type ({question_type(item)})"
     if entry.get("scoring_algorithm") == "VaryPointsByAnswer":
         return "it gives different points per answer, which these tools don't cover"
-    return None
+    return uncovered(entry)
 
 
 def _number(value: Decimal) -> str:
@@ -381,14 +384,6 @@ def _numeric_key(answer: dict[str, Any]) -> tuple[Any, ...]:
     if kind == "preciseResponse":
         return (kind, _as_number(answer.get("value")), _as_number(answer.get("precision")), answer.get("precision_type"))
     return (kind, _as_number(answer.get("value")))
-
-
-def _listed(value: Any) -> list[Any]:
-    return value if isinstance(value, list) else []
-
-
-def _rows(value: Any) -> list[dict[str, Any]]:
-    return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
 
 
 def stored_distractors(entry: dict[str, Any]) -> list[str]:
@@ -457,6 +452,10 @@ def item_view(item: dict[str, Any]) -> dict[str, Any]:
     elif slug == "essay":
         view["word limit"] = word_limits(entry)
         view["grading_notes"] = str(value or "").strip()
+    elif slug == "rich-fill-blank":
+        view |= blanks_view(entry)
+    elif slug == "categorization":
+        view |= categories_view(entry)
     return view
 
 
@@ -472,7 +471,7 @@ def formatting_changes(new: dict[str, Any], old: dict[str, Any]) -> list[str]:
         feedback = _dict(entry.get("feedback"))
         html = entry.get("interaction_type_slug") in ("choice", "multi-answer", "ordering")
         return {
-            "question_text": entry.get("item_body") or "",
+            "question_text": shown_body(entry),
             **{ours: feedback.get(theirs) or "" for ours, theirs in _FEEDBACK},
             "answers": sorted((str(c.get("id")), c.get("item_body") or "") for c in stored_choices(entry)) if html else [],
             "answer_feedback": {k: v for k, v in _dict(entry.get("answer_feedback")).items() if v},
@@ -541,10 +540,6 @@ def question_html_error(question: AnyNewQuestion) -> str | None:
     return None
 
 
-def _new_id() -> str:
-    return str(uuid.uuid4())
-
-
 def _option_html(option: _Option) -> str:
     if option.html:
         return option.html
@@ -595,9 +590,6 @@ def _match_ids(
         elif found is None:
             ids[index] = _new_id()
     return [i for i in ids if i is not None], {i for i in guessed if i is not None}, None
-
-
-Parts = dict[str, Any]
 
 
 def _choice_parts(
@@ -810,6 +802,10 @@ def to_item(question: AnyNewQuestion, current: dict[str, Any] | None = None) -> 
         parts = _numerical_parts(question, old)
     elif isinstance(question, NewEssay):
         parts, error = _essay_parts(question, old)
+    elif isinstance(question, NewFillInTheBlank):
+        parts, error = blank_parts(question, old)
+    elif isinstance(question, NewCategorization):
+        parts = category_parts(question, old)
     else:
         labels = {k: v for k, v in _dict(old.get("interaction_data")).items() if k in ("true_choice", "false_choice")}
         parts = {

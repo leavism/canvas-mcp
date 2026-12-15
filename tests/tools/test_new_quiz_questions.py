@@ -43,6 +43,19 @@ VALID: dict[str, dict[str, Any]] = {
         {"kind": "range", "start": -3.1, "end": 3.2}, {"kind": "precision", "value": 3.1, "digits": 2, "digits_type": "decimals"},
         {"kind": "precision", "value": 1200, "digits": 3}]},
     "essay": {"question_type": "essay", "question_text": "Explain", "points": 10, "max_words": 300, "grading_notes": "Be kind"},
+    "fill_in_the_blank": {
+        "question_type": "fill_in_the_blank", "points": 5, "word_bank_extras": ["queue"],
+        "question_text": "<pre>arr[0] = new [cls]();</pre><p>[kw] is a <b>[kind]</b>; locals live on the [a], objects on the [b], near [re].</p>",
+        "blanks": [
+            {"name": "kind", "kind": "dropdown", "choices": ["type", "keyword", "List<T> & co"], "answer": "keyword"},
+            {"name": "cls", "kind": "text", "answers": ["Foo<int>", "Foo"]},
+            {"name": "kw", "kind": "text", "answers": ["static"], "match": "close", "typos": 2},
+            {"name": "a", "kind": "word_bank", "answer": "stack"}, {"name": "b", "kind": "word_bank", "answer": "heap"},
+            {"name": "re", "kind": "text", "answers": ["^gc$"], "match": "regex", "example": "gc"},
+        ]},
+    "categorization": {
+        "question_type": "categorization", "question_text": "Sort these", "points": 2, "distractors": ["null", "a < b"],
+        "categories": [{"name": "primitive", "items": ["int", "char"]}, {"name": "class", "items": ["String", "List<T>"]}]},
 }
 
 
@@ -247,11 +260,16 @@ async def test_changing_only_the_text_keeps_everything_else(call, canvas, kind):
     question = {**VALID[kind], "title": "Q1", "correct_feedback": "<b>Yes</b>"}
     question_id = await add(call, canvas, question)
     before = copy.deepcopy(entry(canvas))
-    bare = {k: v for k, v in VALID[kind].items() if k not in ("distractors", "max_words", "grading_notes", "top_label")}
-    result = await call("save_new_quiz_question", question_id=question_id, question={**bare, "question_text": "New text"})
+    left_out = ("distractors", "max_words", "grading_notes", "top_label", "word_bank_extras")
+    bare = {k: v for k, v in VALID[kind].items() if k not in left_out}
+    result = await call("save_new_quiz_question", question_id=question_id,
+                        question={**bare, "question_text": VALID[kind]["question_text"] + " New text"})
     assert "✅ Replaced" in result and "Changed: question_text\n" in result, result
     after = entry(canvas)
-    assert {k: v for k, v in after.items() if k != "item_body"} == {k: v for k, v in before.items() if k != "item_body"}
+    for stored in (before, after):
+        stored.pop("item_body")
+        stored["scoring_data"].pop("working_item_body", None)  # the same text again
+    assert after == before
 
 
 @pytest.mark.asyncio
@@ -383,7 +401,7 @@ async def test_unknown_types_are_shown_as_stored(call, canvas):  # noqa: F811
     record = canvas.add_item(entry={"interaction_type_slug": "hot-spot", "item_body": "<p>Click</p>",
                                     "scoring_data": {"value": [{"type": "square"}]}})
     detail = await call("get_new_quiz", question_id=record["id"])
-    assert "can't edit this type" in detail and '"square"' in detail
+    assert "can't edit this question" in detail and '"square"' in detail
 
 
 def test_items_are_cleaned_without_changing_plain_text():
@@ -631,3 +649,207 @@ async def test_detail_shows_the_place_not_canvas_numbers(call, canvas):  # noqa:
         await add(call, canvas, VALID[kind])
     canvas.items[QUIZ][1]["position"] = 7
     assert "Place: 2 of 2" in await call("get_new_quiz", question_id=canvas.items[QUIZ][1]["id"])
+
+
+# ---------------------------------------------------------------------------
+# fill in the blank, categorization
+# ---------------------------------------------------------------------------
+
+FIB, CAT = VALID["fill_in_the_blank"], VALID["categorization"]
+
+
+def shown(detail: str, name: str) -> Any:
+    """The JSON get_new_quiz prints after ``name:``."""
+    lines = detail.splitlines()
+    start = next(n for n, line in enumerate(lines) if line.startswith(f"  {name}: "))
+    return json.loads(lines[start + 1])
+
+
+@pytest.mark.asyncio
+async def test_blanks_reach_canvas_in_text_order_with_matching_ids(call, canvas):  # noqa: F811
+    result = await call("save_new_quiz_question", question=FIB)
+    assert "✅" in result and "equal share" in result and "Note: [0] in the text is no blank" in result, result
+    stored = entry(canvas)
+    ids = re.findall(r'<span id="blank_([0-9a-f-]{36})"></span>', stored["item_body"])
+    data, scores = stored["interaction_data"], stored["scoring_data"]["value"]
+    assert len(set(ids)) == 6 and ids == [b["id"] for b in data["blanks"]] == [s["id"] for s in scores]
+    assert stored["item_body"].startswith(f'<pre>arr[0] = new <span id="blank_{ids[0]}"></span>();</pre>')
+    assert stored["scoring_data"]["working_item_body"] == (
+        "<pre>arr[0] = new `Foo&lt;int&gt;`();</pre><p>`static` is a <b>`keyword`</b>; locals live on the `stack`, objects "
+        "on the `heap`, near `gc`.</p>")
+    assert [b["answer_type"] for b in data["blanks"]] == ["openEntry", "openEntry", "dropdown", "wordbank", "wordbank", "openEntry"]
+
+    options = {c["item_body"]: c["id"] for c in data["blanks"][2]["choices"]}
+    words = {w["item_body"]: w["id"] for w in data["word_bank_choices"]}
+    assert list(options) == ["type", "keyword", "List<T> & co"] and list(words) == ["heap", "queue", "stack"]
+    assert data["reuse_word_bank_choices"] is False
+    assert [(s["scoring_algorithm"], s["scoring_data"]) for s in scores] == [
+        ("TextInChoices", {"value": ["Foo<int>", "Foo"], "blank_text": "Foo<int>"}),
+        ("TextCloseEnough", {"value": "static", "ignore_case": True, "edit_distance": 2, "blank_text": "static"}),
+        ("Equivalence", {"value": options["keyword"], "blank_text": "keyword"}),
+        ("TextEquivalence", {"value": "stack", "choice_id": words["stack"], "blank_text": "stack"}),
+        ("TextEquivalence", {"value": "heap", "choice_id": words["heap"], "blank_text": "heap"}),
+        ("TextRegex", {"value": "^gc$", "blank_text": "gc"}),
+    ]
+    children = stored["properties"]["shuffle_rules"]["blanks"]["children"]
+    assert children == {str(n): {"children": {"choices": {"shuffled": True}} if n == 2 else None} for n in range(6)}
+
+
+@pytest.mark.asyncio
+async def test_categories_reach_canvas_with_matching_ids(call, canvas):  # noqa: F811
+    result = await call("save_new_quiz_question", question=CAT)
+    assert "✅" in result and "all or nothing" in result, result
+    stored = entry(canvas)
+    data, scoring = stored["interaction_data"], stored["scoring_data"]
+    assert all(k == v["id"] for k, v in [*data["categories"].items(), *data["distractors"].items()])
+    assert [data["categories"][i]["item_body"] for i in data["category_order"]] == ["primitive", "class"]
+    key = {data["categories"][r["id"]]["item_body"]: [data["distractors"][i]["item_body"] for i in r["scoring_data"]["value"]]
+           for r in scoring["value"]}
+    assert key == {"primitive": ["int", "char"], "class": ["String", "List<T>"]}
+    assert {d["item_body"] for d in data["distractors"].values()} == {"int", "char", "String", "List<T>", "null", "a < b"}
+    assert list(data["distractors"]) == sorted(data["distractors"])
+    assert scoring["score_method"] == "all_or_nothing" and {r["scoring_algorithm"] for r in scoring["value"]} == {"AllOrNothing"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, fields", [
+    ("fill_in_the_blank", ["blanks", "word_bank_extras", "reuse_words"]), ("categorization", ["categories", "distractors"]),
+])
+async def test_what_get_new_quiz_shows_can_be_sent_back_unchanged(call, canvas, kind, fields):  # noqa: F811
+    question_id = await add(call, canvas, VALID[kind])
+    before = copy.deepcopy(entry(canvas))
+    detail = await call("get_new_quiz", question_id=question_id)
+    text = re.search(r"Question text \(HTML\):\n.*?\n(.*?)\n<<<END", detail, re.S).group(1)
+    same = {"question_type": kind, "question_text": text, "points": VALID[kind]["points"], **{f: shown(detail, f) for f in fields}}
+    result = await call("save_new_quiz_question", question_id=question_id, question=same)
+    assert "Changed: nothing (already as requested)" in result, result
+    assert entry(canvas) == before
+
+
+@pytest.mark.asyncio
+async def test_blanks_can_be_changed_moved_added_and_removed(call, canvas):  # noqa: F811
+    question_id = await add(call, canvas, FIB)
+    changed = {**FIB, "question_text": "<p>[kind] then [kw], [new]</p>", "word_bank_extras": None, "blanks": [
+        FIB["blanks"][0] | {"answer": "type", "shuffle": False}, FIB["blanks"][2], {"name": "new", "kind": "text", "answers": ["x1"]}]}
+    result = await call("save_new_quiz_question", question_id=question_id, question=changed)
+    assert "✅" in result and "Removed 3 blank(s)" in result, result
+    stored = entry(canvas)
+    assert [s["scoring_data"]["blank_text"] for s in stored["scoring_data"]["value"]] == ["type", "static", "x1"]
+    assert stored["interaction_data"]["word_bank_choices"] == []
+    assert "Changed: nothing" in await call("save_new_quiz_question", question_id=question_id, question={
+        **changed, "blanks": [FIB["blanks"][0] | {"answer": "type"}, *changed["blanks"][1:]]})  # shuffle is kept
+
+
+@pytest.mark.asyncio
+async def test_word_bank_reuse_and_kept_extras(call, canvas):  # noqa: F811
+    bank = {"question_type": "fill_in_the_blank", "question_text": "[a] [b]", "points": 1, "blanks": [
+        {"name": "a", "kind": "word_bank", "answer": "heap"}, {"name": "b", "kind": "word_bank", "answer": "heap"}]}
+    assert "reuse_words=true" in await call("save_new_quiz_question", question={**bank, "word_bank_extras": ["stack"]})
+    assert "only the answer" in await call("save_new_quiz_question", question={**bank, "reuse_words": True})
+    assert canvas.writes() == []
+    question_id = await add(call, canvas, {**bank, "reuse_words": True, "word_bank_extras": ["stack", "queue"]})
+    bank["blanks"][1]["answer"] = "stack"
+    assert "✅" in await call("save_new_quiz_question", question_id=question_id, question=bank)
+    data = entry(canvas)["interaction_data"]
+    assert [w["item_body"] for w in data["word_bank_choices"]] == ["heap", "queue", "stack"]
+    assert data["reuse_word_bank_choices"] is True
+
+
+@pytest.mark.asyncio
+async def test_items_can_move_between_categories(call, canvas):  # noqa: F811
+    question_id = await add(call, canvas, CAT)
+    ids = {v["item_body"]: k for k, v in entry(canvas)["interaction_data"]["distractors"].items()}
+    moved = {"question_type": "categorization", "question_text": "Sort these", "points": 2, "categories": [
+        {"name": "primitive", "items": ["int"]}, {"name": "class", "items": ["String", "null"]}]}
+    result = await call("save_new_quiz_question", question_id=question_id, question=moved)
+    assert "✅" in result and "Changed: categories, distractors" in result and "Removed 2 item(s)" in result, result
+    data = entry(canvas)["interaction_data"]
+    assert {v["item_body"]: k for k, v in data["distractors"].items()} == {t: ids[t] for t in ("int", "String", "null", "a < b")}
+
+
+@pytest.mark.parametrize("kind, changes, needle", [
+    ("fill_in_the_blank", {"question_text": "<p>[cls]</p>"}, "doesn't appear in"),
+    ("fill_in_the_blank", {"question_text": FIB["question_text"] + "[a]"}, "appears more than once"),
+    ("fill_in_the_blank", {"question_text": FIB["question_text"].replace("[a]", '<i title="[a]">x</i>')}, "inside an HTML tag"),
+    ("fill_in_the_blank", {"question_text": FIB["question_text"] + " `x`"}, "backtick"),
+    ("fill_in_the_blank", {"word_bank_extras": ["heap"]}, "different from each other"),
+    ("fill_in_the_blank", {"question_text": "[x]", "blanks": [{"name": "x", "kind": "text", "answers": ["a"]}]}, "need a blank of kind"),
+    ("categorization", {"distractors": ["int"]}, "different from each other"),
+    ("categorization", {"categories": [{"name": "a", "items": ["x"]}, {"name": "a ", "items": ["y"]}]}, "category names"),
+    ("categorization", {"categories": [{"name": "a", "items": []}]}, "at least 1"),
+])
+def test_blanks_and_categories_that_cannot_work_are_refused(kind, changes, needle):
+    with pytest.raises(ValidationError, match=re.escape(needle)):
+        ADAPTER.validate_python({**VALID[kind], **changes})
+
+
+@pytest.mark.parametrize("blank, needle", [
+    ({"kind": "text", "answers": ["a", "b"], "match": "contains"}, "takes one answer"),
+    ({"kind": "text", "answers": ["a"], "typos": 1}, "only work with match=close"),
+    ({"kind": "text", "answers": ["int"], "match": "close", "typos": 3}, "fewer than the letters"),
+    ({"kind": "text", "answers": ["("], "match": "regex", "example": "x"}, "can't be read"),
+    ({"kind": "text", "answers": ["a"], "match": "regex"}, "needs an example"),
+    ({"kind": "dropdown", "choices": ["a", "b"], "answer": "c"}, "must be one of"),
+    ({"kind": "dropdown", "choices": ["a", "a "], "answer": "a"}, "different"),
+    ({"kind": "dropdown", "choices": ["a", "b"], "answer": "a", "correct": True}, "Extra inputs"),
+])
+def test_bad_blanks_are_refused(blank, needle):
+    with pytest.raises(ValidationError, match=re.escape(needle)):
+        ADAPTER.validate_python({"question_type": "fill_in_the_blank", "question_text": "[x]", "points": 1, "blanks": [{"name": "x", **blank}]})
+
+
+def test_a_slow_regex_is_never_run():
+    ADAPTER.validate_python({"question_type": "fill_in_the_blank", "question_text": "[x]", "points": 1, "blanks": [
+        {"name": "x", "kind": "text", "answers": ["(a+)+$"], "match": "regex", "example": "a" * 60 + "b"}]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("algorithm, scoring, blank", [
+    ("TextEquivalence", {"value": "ping"}, {"answers": ["ping"], "match": "exact"}),
+    ("TextContainsAnswer", {"value": "ping"}, {"answers": ["ping"], "match": "contains"}),
+    ("TextCloseEnough", {"value": "ping", "edit_distance": "1", "ignore_case": False},
+     {"answers": ["ping"], "match": "close", "typos": 1, "ignore_case": False}),
+])
+async def test_blanks_made_in_the_canvas_editor_are_read(call, canvas, algorithm, scoring, blank):  # noqa: F811
+    record = canvas.add_item(entry={
+        "interaction_type_slug": "rich-fill-blank", "scoring_algorithm": "MultipleMethods",
+        "item_body": "<p>[blank] Which command?\u00a0<span class=\"x\" id='blank_7'></span></p>",
+        "interaction_data": {"blanks": [{"id": "7", "answer_type": "openEntry"}]}, "properties": {"shuffle_rules": {"blanks": {}}},
+        "scoring_data": {"value": [{"id": "7", "scoring_data": {**scoring, "blank_text": "ping"}, "scoring_algorithm": algorithm}]}})
+    detail = await call("get_new_quiz", question_id=record["id"])
+    assert "[blank] Which command?\u00a0[gap1]" in detail
+    assert shown(detail, "blanks") == [{"name": "gap1", "kind": "text", **blank}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, spoil", [
+    ("fill_in_the_blank", lambda e: e.update(item_body="<p>no blanks</p>")),
+    ("fill_in_the_blank", lambda e: e["scoring_data"]["value"][0].update(scoring_algorithm="Other")),
+    ("fill_in_the_blank", lambda e: e["scoring_data"]["value"][2]["scoring_data"].update(value="nothing")),
+    ("categorization", lambda e: e["scoring_data"].update(score_method="partial")),
+    ("categorization", lambda e: e["scoring_data"]["value"][0]["scoring_data"].update(value=["nothing"])),
+])
+async def test_questions_set_up_another_way_are_shown_but_not_edited(call, canvas, kind, spoil):  # noqa: F811
+    question_id = await add(call, canvas, VALID[kind])
+    spoil(entry(canvas))
+    assert "can't edit this question" in await call("get_new_quiz", question_id=question_id)
+    result = await call("save_new_quiz_question", question_id=question_id, question=VALID[kind])
+    assert "can't be changed here" in result and len(canvas.writes()) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, spoil, field", [
+    ("fill_in_the_blank", lambda e: e["scoring_data"]["value"][0]["scoring_data"].update(value=["Bar"]), "blanks"),
+    ("categorization", lambda e: e["scoring_data"]["value"].reverse() or e["scoring_data"]["value"][0]["scoring_data"]["value"].pop(),
+     "categories"),
+])
+async def test_a_key_canvas_changed_is_reported(call, canvas, kind, spoil, field):  # noqa: F811
+    def mangle(request):
+        canvas.before.clear()
+        response = canvas.handle(request)
+        spoil(entry(canvas))
+        return response
+
+    canvas.before[("POST", "/items")] = mangle
+    result = await call("save_new_quiz_question", question=VALID[kind])
+    assert "Could not confirm" in result and field in result

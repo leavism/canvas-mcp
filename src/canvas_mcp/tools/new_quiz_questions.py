@@ -21,6 +21,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from ..core.client import make_canvas_request
+from ..core.new_quiz_blanks import unanswered_markers
 from ..core.new_quiz_schema import (
     AnyNewQuestion,
     NewQuizQuestionInput,
@@ -112,7 +113,19 @@ def _default_note(question: AnyNewQuestion) -> list[str]:
     if question.question_type in ("multiple_answers", "matching") and getattr(question, "partial_credit", None) is None:
         penalty = ", and wrong picks cancel right ones" if question.question_type == "multiple_answers" else ""
         return [f"  Grading: partial credit{penalty}. Pass partial_credit=false for all or nothing."]
+    if question.question_type == "fill_in_the_blank":
+        return ["  Grading: each blank is worth an equal share of the points."]
+    if question.question_type == "categorization":
+        return ["  Grading: all or nothing. For partial credit, change the question in Canvas."]
     return []
+
+
+def _marker_note(question: AnyNewQuestion) -> list[str]:
+    names = ", ".join(f"[{n}]" for n in unanswered_markers(question))
+    return [f"  Note: {names} in the text is no blank, so students see it as it is."] if names else []
+
+
+_PART = {"matching": "pair", "fill_in_the_blank": "blank", "categorization": "item"}
 
 
 def register_new_quiz_question_tools(mcp: FastMCP) -> None:
@@ -133,8 +146,8 @@ def register_new_quiz_question_tools(mcp: FastMCP) -> None:
         """Add a question to an unpublished New Quiz, or replace one when question_id is given.
 
         Set question.question_type first; it decides the other fields:
-        multiple_choice, multiple_answers, true_false, matching, ordering,
-        numerical or essay. For several questions call this once per question,
+        multiple_choice, multiple_answers, true_false, fill_in_the_blank,
+        matching, categorization, ordering, numerical or essay. For several questions call this once per question,
         in order, and wait for each result before the next. Without question_id it refuses a question whose type and text
         the quiz already has.
 
@@ -146,7 +159,11 @@ def register_new_quiz_question_tools(mcp: FastMCP) -> None:
 
         question_text, html and all feedback are HTML: write code's < and > as
         &lt; and &gt; there. An answer's text, and both sides of a matching
-        pair, are plain text and need no escaping.
+        pair, are plain text and need no escaping. So are blanks, words,
+        categories and items.
+
+        fill_in_the_blank: write each blank as [name] in question_text, e.g.
+        "An int has [bits] bits.", and describe [bits] in blanks.
 
         Args:
             course_identifier: Course code or Canvas ID
@@ -253,9 +270,10 @@ def register_new_quiz_question_tools(mcp: FastMCP) -> None:
                 fields.append("position")
             lines.append(f"  Changed: {', '.join(fields) or 'nothing (already as requested)'}")
             if removed := len(answer_ids(current) - answer_ids(stored)):
-                lines.append(f"  Removed {removed} {'pair' if question.question_type == 'matching' else 'answer'}(s) that weren't sent.")
+                lines.append(f"  Removed {removed} {_PART.get(question.question_type, 'answer')}(s) that weren't sent.")
             if not fields and formatting_changes(clean_item(payload), stored):
                 lines.append("  Canvas kept its own HTML. It reads the same but is formatted differently from yours.")
+        lines += _marker_note(question)
         if position is not None and after.index(stored) + 1 != position:
             lines.append(f"  ⚠️  You asked for place {position}. Drag the question into place in Canvas.")
         lines += [

@@ -38,8 +38,9 @@ from mcp.types import ToolAnnotations
 
 from ..core.client import fetch_all_paginated_results, make_canvas_request
 from ..core.dates import format_date
+from ..core.new_quiz_base import _dict
+from ..core.new_quiz_blanks import shown_body, stored_blanks, stored_categories
 from ..core.new_quiz_schema import (
-    _dict,
     clean_html,
     clean_item,
     question_type,
@@ -318,7 +319,7 @@ def quiz_lines(opened: OpenQuiz, items: list[dict[str, Any]] | None = None) -> l
 def stem_preview(item: dict[str, Any]) -> str:
     entry = _dict(item.get("entry"))
     inner = _dict(entry.get("entry")) or entry  # an item bank question is one level down
-    stem = plain(inner.get("item_body") or inner.get("body") or inner.get("title"))
+    stem = plain(shown_body(inner) or inner.get("body") or inner.get("title"))
     return fence_exact(stem[:STEM_PREVIEW_CHARS] + ("…" if len(stem) > STEM_PREVIEW_CHARS else ""), "question text")
 
 
@@ -368,7 +369,7 @@ def question_detail(item: dict[str, Any], items: list[dict[str, Any]]) -> list[s
         lines.append(f"  Title: {fence_exact(entry['title'], 'question title')}")
     if entry.get("calculator_type") not in (None, "none"):
         lines.append(f"  Calculator: {entry['calculator_type']}")
-    lines += ["  Question text (HTML):", fence_untrusted(entry.get("item_body") or "", "quiz question text")]
+    lines += ["  Question text (HTML):", fence_untrusted(shown_body(entry), "quiz question text")]
     for key, label in (("correct", "Feedback when correct"), ("incorrect", "Feedback when incorrect"),
                        ("neutral", "General feedback")):
         if text := _dict(entry.get("feedback")).get(key):
@@ -424,9 +425,12 @@ def question_detail(item: dict[str, Any], items: list[dict[str, Any]]) -> list[s
             lines.append(f"  Grading notes: {fence_exact(value, 'grading notes')}")
     elif kind == "numerical":
         lines.append(f"  Accepted answers: {fence_untrusted(json.dumps(value), 'quiz answer')}")
+    elif stored := stored_blanks(entry) if kind == "fill_in_the_blank" else stored_categories(entry):
+        # In the form save_new_quiz_question takes, so it can be changed and sent back.
+        lines += [f"  {name}: {fence_untrusted(compact_json(rows), 'quiz answer')}" for name, rows in stored.items()]
     else:
         lines += [
-            "  These tools can't edit this type. As Canvas stores it:",
+            "  These tools can't edit this question. As Canvas stores it:",
             fence_untrusted(
                 json.dumps({"properties": item.get("properties"), "entry": entry}, ensure_ascii=False), "quiz question"),
         ]

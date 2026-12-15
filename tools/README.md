@@ -1128,12 +1128,16 @@ Add a question to an unpublished New Quiz, or replace one when `question_id` is 
 | `multiple_choice` | `answers`: 2-20 of `{text or html, correct, feedback}`, exactly one correct; optional `shuffle_answers` |
 | `multiple_answers` | The same, at least one correct; optional `partial_credit` (default true: wrong picks cancel right ones) |
 | `true_false` | `correct_answer` |
+| `fill_in_the_blank` | `blanks`, one per `[name]` in `question_text`: `{name, kind: text, answers, match}`, `{name, kind: dropdown, choices, answer, shuffle}` or `{name, kind: word_bank, answer}`; optional `word_bank_extras`, `reuse_words` |
 | `matching` | `pairs` of `{left, right}`, optional `distractors`, `partial_credit` (default true) |
+| `categorization` | `categories` of `{name, items}`, optional `distractors` that belong nowhere. All or nothing |
 | `ordering` | `answers` of `{text or html}` in the correct order, optional `top_label`, `bottom_label` |
 | `numerical` | `answers`, each `{kind: exact, value, margin, margin_type}`, `{kind: range, start, end}` or `{kind: precision, value, digits, digits_type}` |
 | `essay` | Optional `min_words`, `max_words`, `grading_notes` |
 
-All types also take optional `title` (students don't see it), `correct_feedback`, `incorrect_feedback`, `general_feedback` and `calculator`. `question_text`, `html` and feedback are HTML, so write code's `<` and `>` as `&lt;` and `&gt;`. Answer `text` and matching pairs are plain text. Scripts, event handlers and temporary file links are refused.
+All types also take optional `title` (students don't see it), `correct_feedback`, `incorrect_feedback`, `general_feedback` and `calculator`. `question_text`, `html` and feedback are HTML, so write code's `<` and `>` as `&lt;` and `&gt;`. Answer `text`, matching pairs, blanks, words, categories and items are plain text. Scripts, event handlers and temporary file links are refused.
+
+For a typed blank, `match` is `exact` (default; any of several `answers`), `close` (one answer, `typos` wrong letters allowed, `ignore_case` default true), `contains` or `regex` (with an `example`). All but `close` are case-sensitive, so list variants such as `int` and `Int`. Each blank is worth an equal share of the points. Canvas doesn't keep blank names: reading a question shows them as `[blank1]`, `[blank2]` and so on.
 
 When replacing, send the whole question. Text and options left out are kept, and `""` clears text. Answers and pairs left out are removed. Pass an answer's `id` when rewording it. The type can't change: delete the question and add a new one at the same `position`.
 

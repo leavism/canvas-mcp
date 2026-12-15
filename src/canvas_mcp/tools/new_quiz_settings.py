@@ -15,7 +15,8 @@ from typing import Any, Literal
 from pydantic import Field
 
 from ..core.dates import format_date, parse_date, typed_date
-from ..core.new_quiz_schema import _dict, clean_html, link_problem
+from ..core.new_quiz_base import _dict
+from ..core.new_quiz_schema import clean_html, link_problem
 from ..core.quiz_question_schema import _Strict, html_problem, visible
 from ..core.validation import numeric_id_error
 from .quizzes import (

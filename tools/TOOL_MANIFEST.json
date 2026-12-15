@@ -1106,7 +1106,7 @@
     {
       "name": "save_new_quiz_question",
       "category": "educator",
-      "description": "Add a question to an unpublished New Quiz, or replace one (question_id). Types: multiple_choice, multiple_answers, true_false, matching, ordering, numerical, essay",
+      "description": "Add a question to an unpublished New Quiz, or replace one (question_id). Types: multiple_choice, multiple_answers, true_false, fill_in_the_blank, matching, categorization, ordering, numerical, essay",
       "parameters": [
         {
           "name": "course_identifier",
