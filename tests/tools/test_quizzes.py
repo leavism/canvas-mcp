@@ -707,3 +707,17 @@ async def test_timed_out_delete_says_maybe(tools, canvas):
 @pytest.mark.parametrize("html", ['<p>Open <a href="http://[server-ip]:8080/">it</a></p>', '<img src="http://[::zz]/a.png">'])
 async def test_malformed_links_do_not_crash_after_the_write(tools, canvas, html):
     assert "✅" in await tools["update_quiz"](COURSE, 501, description=html)
+
+
+@pytest.mark.asyncio
+async def test_school_theme_files_do_not_affect_quiz_settings(tools, canvas):
+    from canvas_mcp.core.quiz_question_schema import without_theme_files
+
+    plain = await tools["list_quiz_questions"](COURSE, 501)
+    canvas.quizzes[501]["description"] = (
+        '<link rel="stylesheet" href="https://f.example/a.css">' + canvas.quizzes[501]["description"]
+        + '<script src="https://f.example/a.js"></script>')
+    themed = await tools["list_quiz_questions"](COURSE, 501)
+    sha = re.compile(r"settings_sha256: (\w+)")
+    assert sha.search(plain).group(1) == sha.search(themed).group(1)
+    assert without_theme_files({"error": "x"}) == {"error": "x"}

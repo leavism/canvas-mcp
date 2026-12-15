@@ -27,6 +27,7 @@ from ..core.quiz_question_schema import (
     unanswered_brackets,
     unescaped_code_error,
     visible,
+    without_theme_files,
 )
 from ..core.untrusted_content import (
     FENCE_LEAK_ERROR,
@@ -131,13 +132,14 @@ def register_educator_quiz_question_tools(mcp: FastMCP) -> None:
             return "Error fetching question: unexpected response from Canvas"
         if "error" in question:
             return f"Error fetching question {question_id}: {format_canvas_error(question['error'])}"
-        return question
+        cleaned: dict[str, Any] = without_theme_files(question)
+        return cleaned
 
     async def list_questions(course_id: str, quiz_id: str | int) -> list[dict[str, Any]] | None:
         questions = await fetch_all_paginated_results(
             f"/courses/{course_id}/quizzes/{quiz_id}/questions", {"per_page": 100}
         )
-        return [q for q in questions if isinstance(q, dict)] if isinstance(questions, list) else None
+        return [without_theme_files(q) for q in questions if isinstance(q, dict)] if isinstance(questions, list) else None
 
     async def open_quiz(
         course_identifier: str | int, quiz_id: str | int

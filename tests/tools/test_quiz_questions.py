@@ -42,6 +42,20 @@ def first(answer: dict, *keys: str, default: Any = "") -> Any:
     return default
 
 
+THEME = ('<link rel="stylesheet" href="https://files.example/theme.css">', '<script src="https://files.example/theme.js"></script>')
+
+
+def themed(record: Any, field: str = "") -> Any:
+    """What Canvas returns at a school with a custom mobile theme (Api::Html::Content, seen live)."""
+    if isinstance(record, dict):
+        return {k: themed(v, k) for k, v in record.items()}
+    if isinstance(record, list):
+        return [themed(v, field) for v in record]
+    if record and isinstance(record, str) and (field in ("description", "question_text", "html") or field.endswith("_html")):
+        return THEME[0] + record + THEME[1]
+    return copy.deepcopy(record)
+
+
 class FakeCanvas:
     def __init__(self):
         self.quiz = {"id": QUIZ, "title": "Week 5", "published": False, "unpublishable": True}
@@ -127,7 +141,7 @@ class FakeCanvas:
         record = {**self.parse(merged), "id": question_id, "quiz_id": QUIZ, "position": None, "quiz_group_id": None}
         record.update(self.mangle)
         self.questions[question_id] = record
-        return copy.deepcopy(record)
+        return themed(record)
 
     def writes(self) -> list[tuple[str, str, Any]]:
         return [r for r in self.requests if r[0] != "get"]
@@ -150,12 +164,12 @@ class FakeCanvas:
             if self.delete_works:
                 del self.questions[question_id]
             return {}
-        return copy.deepcopy(self.questions[question_id])
+        return themed(self.questions[question_id])
 
     async def paginate(self, endpoint: str, params=None, **kwargs):
         self.requests.append(("get", endpoint, None))
         if endpoint.endswith("/questions"):
-            return copy.deepcopy(list(self.questions.values()))
+            return themed(list(self.questions.values()))
         return [copy.deepcopy(self.quiz)] if self.listed else []
 
 
@@ -738,3 +752,23 @@ async def test_timed_out_update_and_delete_say_maybe(call, canvas):
         updated = await call("update_quiz_question", question_id=101, question={**MC, "points": 9})
         deleted = await call("delete_quiz_question_with_confirmation", question_id=101, confirmation_token=token)
     assert "may have been saved" in updated and "may have been deleted" in deleted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", sorted(VALID))
+async def test_school_theme_files_are_neither_shown_nor_sent_back(call, canvas, kind):
+    await call("create_quiz_question", question=VALID[kind])
+    shown = await call("get_quiz_question", question_id=101)
+    assert "theme.css" not in shown and "theme.js" not in shown
+    text = _unfence(shown.split("Question text (HTML):", 1)[1])
+    result = await call("update_quiz_question", question_id=101, question={**VALID[kind], "question_text": text})
+    assert "Changed: nothing (already as requested)" in result, result
+    assert "theme." not in json.dumps(canvas.writes())
+
+
+def test_plain_text_answers_about_link_tags_are_kept():
+    from canvas_mcp.core.quiz_question_schema import without_theme_files
+
+    tag = '<link rel="stylesheet" href="a.css">'
+    record = {"question_text": THEME[0] * 2 + "<p>x</p>" + THEME[1] * 2, "answers": [{"text": tag, "html": ""}]}
+    assert without_theme_files(record) == {"question_text": "<p>x</p>", "answers": [{"text": tag, "html": ""}]}

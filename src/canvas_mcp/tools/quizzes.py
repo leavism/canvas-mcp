@@ -43,7 +43,7 @@ from ..core.cache import get_course_code, resolve_numeric_course_id
 from ..core.client import fetch_all_paginated_results, make_canvas_request
 from ..core.dates import format_date, parse_date, typed_date
 from ..core.html import strip_html_tags
-from ..core.quiz_question_schema import html_problem, visible
+from ..core.quiz_question_schema import html_problem, visible, without_theme_files
 from ..core.untrusted_content import (
     FENCE_LEAK_ERROR,
     contains_fence_markers,
@@ -379,7 +379,8 @@ async def fetch_quiz(course_id: str, quiz_id: str | int) -> dict[str, Any] | str
         return "Error fetching quiz: unexpected response from Canvas"
     if "error" in quiz:
         return f"Error fetching quiz {quiz_id}: {format_canvas_error(quiz['error'])}"
-    return quiz
+    cleaned: dict[str, Any] = without_theme_files(quiz)
+    return cleaned
 
 
 async def quiz_is_listed(course_id: str, quiz_id: str | int) -> bool | None:
@@ -488,6 +489,7 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
             return "Error fetching question: unexpected response from Canvas"
         if "error" in question:
             return f"Error fetching question {question_id}: {format_canvas_error(question['error'])}"
+        question = without_theme_files(question)
 
         lines = [
             f"Question {question.get('id')} in quiz {quiz_id}",

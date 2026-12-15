@@ -311,6 +311,31 @@ def strings(value: Any, field: str = "") -> list[tuple[str, str]]:
     return []
 
 
+_THEME_START = re.compile(r'\A(?:\s*<link rel="stylesheet" href="[^"]*">)+')
+_THEME_END = re.compile(r'(?:<script src="[^"]*"></script>\s*)+\Z')
+
+
+def without_theme_files(record: Any) -> Any:
+    """A quiz or question from Canvas without the school's theme files.
+
+    When a school has a custom mobile theme, Canvas wraps all HTML it returns
+    in the theme's stylesheet and script (Api::Html::Content). They are never
+    part of what the author wrote: Canvas removes both tags from saved HTML.
+    Left in, every question would be refused when it is sent back. Plain-text
+    fields are left alone, since an answer there may be about <link>.
+    """
+    def clean(value: Any, field: str) -> Any:
+        if isinstance(value, dict):
+            return {k: clean(v, k) for k, v in value.items()}
+        if isinstance(value, list):
+            return [clean(v, field) for v in value]
+        if isinstance(value, str) and (field in ("description", "question_text", "html") or field.endswith("_html")):
+            return _THEME_END.sub("", _THEME_START.sub("", value))
+        return value
+
+    return clean(record, "")
+
+
 def html_problem(html: str) -> str | None:
     """Why Canvas would not show this HTML as written, or None.
 
