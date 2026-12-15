@@ -18,6 +18,7 @@ import pytest
 
 from canvas_mcp.core import client as client_module
 from canvas_mcp.core.config import STUDENT_WRITE_TOOL_NAMES
+from canvas_mcp.core.quiz_question_schema import Essay
 
 MARKER = "zzsmuggle"
 # Parameters ending in "_id" that are not Canvas object IDs.
@@ -31,9 +32,12 @@ SKIP_TOOLS = {"execute_typescript", "search_canvas_tools", "list_code_api_module
 # pass would prove nothing (see test_every_case_is_exercised).
 _RUBRIC = ('{"c1": {"description": "Q", "points": 1, '
            '"ratings": [{"description": "ok", "points": 1}]}}')
+_ESSAY = Essay(question_type="essay", question_text="x", points=1)
 EXTRA_ARGS: dict[str, dict[str, Any]] = {
     "update_assignment": {"name": "x"},
     "update_quiz": {"title": "x"},
+    "create_quiz_question": {"question": _ESSAY},
+    "update_quiz_question": {"question": _ESSAY},
     "bulk_grade_submissions": {"grades": {"5": {"grade": "1"}}},
     "update_discussion_topic": {"title": "x"},
     "update_module": {"name": "x"},

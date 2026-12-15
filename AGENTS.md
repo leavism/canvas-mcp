@@ -143,6 +143,9 @@ Course management, grading, and analytics. Requires instructor/TA role.
 | `create_quiz` | Create a Classic quiz, always unpublished. Refuses a duplicate title unless `allow_duplicate_title=True`. Never echoes the access code |
 | `update_quiz` | Change a Classic quiz's settings or publish/unpublish it. Two calls (preview, then token) for graded→ungraded type changes and for result-visibility changes after submissions. Question edits on a published quiz need Save in Canvas before students see them |
 | `delete_quiz_with_confirmation` | Delete a Classic quiz (soft delete, restorable from the course's undelete page). Two-step: preview, then confirm with the token |
+| `create_quiz_question` | Add one question to a Classic quiz; `question.question_type` picks one of 11 typed schemas. Escape code in HTML fields (`List&lt;String&gt;`). Call once per question, in order |
+| `update_quiz_question` | Replace a question with the complete version you send (read it first; omitted answers are deleted). After submissions: ask the user for `regrade_option`, then preview and token |
+| `delete_quiz_question_with_confirmation` | Delete one question (two-step; treat as permanent) |
 | `create_content_migration` | Preview target occupancy, then request a full course-copy migration after explicit confirmation |
 | `create_course_groups` | Preview a NEW course group set, groups and memberships from CSV (`group_name,description,canvas_user_id`); explicit confirmation token required; rejects duplicate/conflicting rows and existing set names; requires `manage_groups_add`, `manage_groups_manage`, `read_roster` |
 | `resume_course_group_creation` | Preview then confirm remaining work using the prior run's server-issued `run_id`; fresh token and full membership revalidation; reports every detected conflict and refuses all writes. Only recorded created IDs are targets; never moves students or adopts existing groups |

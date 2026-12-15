@@ -331,7 +331,8 @@ def _quiz_summary(quiz: dict[str, Any]) -> list[str]:
 def _answer_lines(answer: dict[str, Any]) -> list[str]:
     weight = answer.get("weight", answer.get("answer_weight"))
     correct = "correct" if weight not in (None, 0, 0.0) else "incorrect"
-    head = f"    - Answer {answer.get('id')} ({correct}, weight {weight})"
+    # Matching pairs carry no weight: every pair is the right one.
+    head = f"    - Answer {answer.get('id')}" + (f" ({correct}, weight {weight})" if weight is not None else "")
     lines = [head]
     text = answer.get("text") or answer.get("answer_text")
     html = answer.get("html") or answer.get("answer_html")
@@ -354,35 +355,38 @@ def _answer_lines(answer: dict[str, Any]) -> list[str]:
     return lines
 
 
+async def fetch_quiz(course_id: str, quiz_id: str | int) -> dict[str, Any] | str:
+    quiz = await make_canvas_request("get", f"/courses/{course_id}/quizzes/{quiz_id}")
+    if not isinstance(quiz, dict):
+        return "Error fetching quiz: unexpected response from Canvas"
+    if "error" in quiz:
+        return f"Error fetching quiz {quiz_id}: {format_canvas_error(quiz['error'])}"
+    return quiz
+
+
+async def quiz_is_listed(course_id: str, quiz_id: str | int) -> bool | None:
+    """Whether the course still lists the quiz; None when the list failed."""
+    listed = await fetch_all_paginated_results(f"/courses/{course_id}/quizzes", {"per_page": 100})
+    if not isinstance(listed, list):
+        return None
+    return any(isinstance(q, dict) and str(q.get("id")) == str(int(quiz_id)) for q in listed)
+
+
+async def missing_quiz_error(course_id: str, quiz_id: str | int) -> str | None:
+    """Refuse a write to a quiz that is deleted or can't be checked."""
+    listed = await quiz_is_listed(course_id, quiz_id)
+    if listed is None:
+        return "❌ Could not check that the quiz still exists in the course. Nothing was written. Retry."
+    if not listed:
+        return (
+            f"❌ Quiz {quiz_id} is not in the course's quiz list, so it has been deleted. Nothing was "
+            f"written. It can be restored from /courses/{course_id}/undelete in Canvas."
+        )
+    return None
+
+
 def register_educator_quiz_tools(mcp: FastMCP) -> None:
     """Register Classic Quizzes authoring tools (educator)."""
-
-    async def fetch_quiz(course_id: str, quiz_id: str | int) -> dict[str, Any] | str:
-        quiz = await make_canvas_request("get", f"/courses/{course_id}/quizzes/{quiz_id}")
-        if not isinstance(quiz, dict):
-            return "Error fetching quiz: unexpected response from Canvas"
-        if "error" in quiz:
-            return f"Error fetching quiz {quiz_id}: {format_canvas_error(quiz['error'])}"
-        return quiz
-
-    async def quiz_is_listed(course_id: str, quiz_id: str | int) -> bool | None:
-        """Whether the course still lists the quiz; None when the list failed."""
-        listed = await fetch_all_paginated_results(f"/courses/{course_id}/quizzes", {"per_page": 100})
-        if not isinstance(listed, list):
-            return None
-        return any(isinstance(q, dict) and str(q.get("id")) == str(int(quiz_id)) for q in listed)
-
-    async def missing_quiz_error(course_id: str, quiz_id: str | int) -> str | None:
-        """Refuse a write to a quiz that is deleted or can't be checked."""
-        listed = await quiz_is_listed(course_id, quiz_id)
-        if listed is None:
-            return "❌ Could not check that the quiz still exists in the course. Nothing was written. Retry."
-        if not listed:
-            return (
-                f"❌ Quiz {quiz_id} is not in the course's quiz list, so it has been deleted. Nothing was "
-                f"written. It can be restored from /courses/{course_id}/undelete in Canvas."
-            )
-        return None
 
     @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
     @validate_params
@@ -423,13 +427,14 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
             "",
             f"{len(questions)} question(s):",
         ]
-        for question in sorted(questions, key=lambda q: (q.get("position") or 0, q.get("id") or 0)):
+        # Canvas lists questions in quiz order and usually leaves position null.
+        for number, question in enumerate(questions, start=1):
             stem = " ".join(strip_html_tags(question.get("question_text") or "").split())
             if len(stem) > STEM_PREVIEW_CHARS:
                 stem = stem[:STEM_PREVIEW_CHARS] + "…"
             group = question.get("quiz_group_id")
             lines.append(
-                f"- Question {question.get('id')} (position {question.get('position')}, "
+                f"- {number}. Question {question.get('id')} ("
                 f"{question.get('question_type')}, {question.get('points_possible')} pts"
                 f"{f', group {group}' if group else ''})"
             )
@@ -470,7 +475,6 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
             f"Question {question.get('id')} in quiz {quiz_id}",
             f"  Type: {question.get('question_type')}",
             f"  Points: {question.get('points_possible')}",
-            f"  Position: {question.get('position')}",
         ]
         if question.get("quiz_group_id"):
             lines.append(f"  Group: {question['quiz_group_id']}")
@@ -480,8 +484,11 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         lines.append(fence_untrusted(question.get("question_text") or "", "quiz question text"))
         for key, label in (
             ("correct_comments", "Feedback when correct"),
+            ("correct_comments_html", "Feedback when correct (HTML)"),
             ("incorrect_comments", "Feedback when incorrect"),
+            ("incorrect_comments_html", "Feedback when incorrect (HTML)"),
             ("neutral_comments", "General feedback"),
+            ("neutral_comments_html", "General feedback (HTML)"),
         ):
             if question.get(key):
                 lines.append(f"  {label}: {fence_untrusted_inline(question[key], 'question feedback')}")

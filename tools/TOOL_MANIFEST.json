@@ -647,6 +647,130 @@
       ]
     },
     {
+      "name": "create_quiz_question",
+      "category": "educator",
+      "description": "Add one question to the end of a Classic quiz, with each type's answers checked first. Types: multiple_choice, true_false, multiple_answers, short_answer, fill_in_multiple_blanks, multiple_dropdowns, matching, numerical, essay, file_upload, text_only",
+      "parameters": [
+        {
+          "name": "course_identifier",
+          "type": "string | integer",
+          "required": true,
+          "description": "Course code or Canvas ID"
+        },
+        {
+          "name": "quiz_id",
+          "type": "string | integer",
+          "required": true,
+          "description": "Classic quiz ID"
+        },
+        {
+          "name": "question",
+          "type": "object",
+          "required": true,
+          "description": "The question, with its answers"
+        },
+        {
+          "name": "allow_duplicate",
+          "type": "boolean",
+          "required": false,
+          "description": "Add it even if the quiz has the same question already"
+        }
+      ],
+      "returns": "The question's ID, type, points and answer count, verified by reading it back; warns when a published quiz still needs Save in Canvas",
+      "examples": [
+        "Add a true/false question to the Week 5 quiz: Java is statically typed"
+      ]
+    },
+    {
+      "name": "update_quiz_question",
+      "category": "educator",
+      "description": "Replace one Classic quiz question with a complete new version. Once students may have submitted: needs regrade_option and two steps (preview, then token)",
+      "parameters": [
+        {
+          "name": "course_identifier",
+          "type": "string | integer",
+          "required": true,
+          "description": "Course code or Canvas ID"
+        },
+        {
+          "name": "quiz_id",
+          "type": "string | integer",
+          "required": true,
+          "description": "Classic quiz ID"
+        },
+        {
+          "name": "question_id",
+          "type": "string | integer",
+          "required": true,
+          "description": "Question ID (from list_quiz_questions)"
+        },
+        {
+          "name": "question",
+          "type": "object",
+          "required": true,
+          "description": "The complete new question"
+        },
+        {
+          "name": "regrade_option",
+          "type": "string",
+          "required": false,
+          "description": "Required once students may have submitted. no_regrade keeps scores; current_and_previous_correct credits the old and new correct answers; current_correct_only credits only the new one; full_credit gives everyone full points. Only no_regrade works outside multiple_choice, true_false and multiple_answers"
+        },
+        {
+          "name": "expect_question_sha256",
+          "type": "string",
+          "required": false,
+          "description": "question_sha256 when you read it; refuse if it changed"
+        },
+        {
+          "name": "confirmation_token",
+          "type": "string",
+          "required": false,
+          "description": "Token from the preview, when one was required"
+        }
+      ],
+      "returns": "Changed fields and the new question_sha256, verified by reading it back; notes a queued regrade and whether Save in Canvas is needed",
+      "examples": [
+        "Fix the typo in question 3",
+        "The right answer to question 2 is B; give credit for both"
+      ]
+    },
+    {
+      "name": "delete_quiz_question_with_confirmation",
+      "category": "educator",
+      "description": "Delete one Classic quiz question. Two-step: preview first, then confirm with the token. Treat as permanent",
+      "parameters": [
+        {
+          "name": "course_identifier",
+          "type": "string | integer",
+          "required": true,
+          "description": "Course code or Canvas ID"
+        },
+        {
+          "name": "quiz_id",
+          "type": "string | integer",
+          "required": true,
+          "description": "Classic quiz ID"
+        },
+        {
+          "name": "question_id",
+          "type": "string | integer",
+          "required": true,
+          "description": "Question ID (from list_quiz_questions)"
+        },
+        {
+          "name": "confirmation_token",
+          "type": "string",
+          "required": false,
+          "description": "Token from the preview call; omit to preview"
+        }
+      ],
+      "returns": "Preview with the question and whether students have submitted, then confirmation that the quiz no longer lists it",
+      "examples": [
+        "Delete question 4 from the draft quiz"
+      ]
+    },
+    {
       "name": "list_assignments",
       "category": "educator",
       "description": "List all assignments for a course",

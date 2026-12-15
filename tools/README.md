@@ -1050,6 +1050,38 @@ Delete a Classic quiz. Two-step: preview first, then confirm with the token. Can
 
 **Parameters:** `course_identifier`, `quiz_id`, `require_title_match` (optional), `confirmation_token` (optional)
 
+#### `create_quiz_question`
+Add one question to the end of a Classic quiz. `question` is an object whose `question_type` decides its other fields; unknown fields are rejected. Refuses a question whose type and text the quiz already has unless `allow_duplicate=True`.
+
+| `question_type` | Fields besides `question_text`, `points` |
+|---|---|
+| `multiple_choice` | `answers`: 2-20 of `{text or html, correct, feedback}`, exactly one correct |
+| `multiple_answers` | The same, at least one correct |
+| `true_false` | `correct_answer`, optional `true_feedback`, `false_feedback` |
+| `short_answer` | `answers`: every accepted `{text, feedback}` |
+| `fill_in_multiple_blanks` | `answers`: `{blank_id, text}`; each `blank_id` appears as `[blank_id]` in the text |
+| `multiple_dropdowns` | `answers`: `{blank_id, text, correct}`, exactly one correct per blank |
+| `matching` | `pairs`: `{left, right}`, optional `distractors` |
+| `numerical` | `answers`: `{kind: exact, value, margin}`, `{kind: range, start, end}` or `{kind: precision, value, digits}` |
+| `essay`, `file_upload` | none |
+| `text_only` | none, and no `points` |
+
+All types also take optional `name`, `correct_feedback`, `incorrect_feedback` and `general_feedback`. `question_text`, `html` and feedback are HTML. Canvas silently removes tags it doesn't know, so unescaped code such as `List<String>` is refused: write `List&lt;String&gt;`. Answer `text` is plain text and needs no escaping. Formula (calculated) questions are not supported.
+
+**Parameters:** `course_identifier`, `quiz_id`, `question`, `allow_duplicate` (optional)
+
+#### `update_quiz_question`
+Replace a question with the complete version you pass. Read it with `get_quiz_question` first: answers left out are deleted. Unchanged answers keep their IDs, and a reworded answer keeps its ID if you pass `id`; regrading relies on them. Omitted `name` and feedback are kept, and an empty string clears them. The type can't change.
+
+Once students may have submitted, `regrade_option` is required (`no_regrade`, `current_and_previous_correct`, `current_correct_only`, `full_credit`; only `no_regrade` outside multiple choice, true/false and multiple answers) and the update is two-step. Canvas runs a regrade when the quiz is next saved there.
+
+**Parameters:** `course_identifier`, `quiz_id`, `question_id`, `question`, `regrade_option`, `expect_question_sha256`, `confirmation_token` (last three optional)
+
+#### `delete_quiz_question_with_confirmation`
+Delete a question. Two-step: preview, then confirm with the token. Treat it as permanent.
+
+**Parameters:** `course_identifier`, `quiz_id`, `question_id`, `confirmation_token` (optional)
+
 ---
 
 ### Content Migration

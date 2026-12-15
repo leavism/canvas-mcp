@@ -653,7 +653,8 @@ async def make_canvas_request(
                         return {"error": f"Unsupported method: {method}"}
 
                     response.raise_for_status()
-                    result = response.json()
+                    # Some deletes succeed with 204 and no body (quiz questions).
+                    result = response.json() if response.status_code != 204 else {}
                     if _pagination is not None:
                         _pagination["current"] = str(response.request.url)
                         _pagination["next"] = response.links.get("next", {}).get("url")

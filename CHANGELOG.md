@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Classic Quizzes authoring tools (educator), on the leavism fork.** `list_quiz_questions` and `get_quiz_question` read a quiz's questions and answers; `create_quiz` (always unpublished, refuses duplicate titles), `update_quiz` (settings and publish/unpublish) and `delete_quiz_with_confirmation` (two-step) write. Graded-to-ungraded type changes and result-visibility changes after submissions need a preview and token. Every write is read back before it is reported as done. The access code is never shown back, and no tool reads submissions or student answers.
+- **Classic Quizzes authoring tools (educator), on the leavism fork.** `list_quiz_questions` and `get_quiz_question` read a quiz's questions and answers; `create_quiz` (always unpublished, refuses duplicate titles), `update_quiz` (settings and publish/unpublish) and `delete_quiz_with_confirmation` (two-step) write. Graded-to-ungraded type changes and result-visibility changes after submissions need a preview and token. Every write is read back before it is reported as done. The access code is never shown back, and no tool reads submissions or student answers. `create_quiz_question`, `update_quiz_question` and `delete_quiz_question_with_confirmation` author 11 question types through strict per-type schemas; updates send the whole question and keep answer IDs, and need a regrade choice and token after submissions.
+
+### Fixed
+
+- A successful Canvas reply with no body (HTTP 204, e.g. deleting a quiz question) is no longer reported as an error.
 
 ## [1.19.0]
 
