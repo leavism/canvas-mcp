@@ -480,6 +480,7 @@ def _stored_form(sent: dict[str, Any]) -> dict[str, Any]:
         "answer_match_right": "right", "answer_exact": "exact", "answer_error_margin": "margin",
         "answer_range_start": "start", "answer_range_end": "end", "answer_approximate": "approximate",
         "answer_precision": "precision", "answer_comment": "comments", "answer_comment_html": "comments_html",
+        "answer_match_left_html": "left_html",
     }
     return {renames.get(k, k): v for k, v in sent.items()}
 
@@ -514,6 +515,24 @@ def _sent_answers(question: AnyQuestion) -> list[tuple[dict[str, Any], str | Non
     return rows
 
 
+def distractor_texts(question: dict[str, Any]) -> list[str]:
+    """The wrong options of a stored matching question.
+
+    Copied and imported courses keep them only in ``matches``, as options no
+    pair uses, and leave ``matching_answer_incorrect_matches`` empty. Students
+    and Canvas's editor see ``matches``, so that comes first.
+    """
+    answers = [a for a in question.get("answers") or [] if isinstance(a, dict)]
+    matches = [m for m in question.get("matches") or [] if isinstance(m, dict)]
+    texts: list[Any]
+    if matches:
+        used, rights = {a.get("match_id") for a in answers}, {a.get("right") for a in answers}
+        texts = [m.get("text") for m in matches if m.get("match_id") not in used and m.get("text") not in rights]
+    else:
+        texts = (question.get("matching_answer_incorrect_matches") or "").split("\n")
+    return [t for t in texts if t]
+
+
 def to_canvas(question: AnyQuestion, current: dict[str, Any] | None = None) -> tuple[dict[str, Any], str | None]:
     """The complete ``question[...]`` payload, or an error.
 
@@ -536,6 +555,12 @@ def to_canvas(question: AnyQuestion, current: dict[str, Any] | None = None) -> t
     free = {i: a for i, a in by_id.items() if i not in set(explicit)}
     answers = []
     for fields, feedback, row_id in rows:
+        if row_id is None and "answer_match_left" in fields:
+            # A pair whose right side was corrected is still the same pair.
+            same_left = [i for i, a in free.items() if a.get("left") == fields["answer_match_left"]]
+            if len(same_left) == 1:
+                row_id = same_left[0]
+                del free[row_id]
         if row_id is None:
             content = _content(_stored_form(fields))
             same = [i for i, a in free.items() if _content(a) == content]
@@ -575,15 +600,25 @@ def to_canvas(question: AnyQuestion, current: dict[str, Any] | None = None) -> t
             payload[theirs], payload[f"{theirs}_html"] = "", value
 
     if isinstance(question, Matching):
+        missing = distractor_texts(current or {})
+        if missing and "distractors" not in question.model_fields_set:
+            return {}, (
+                f"❌ This question has {len(missing)} extra wrong option(s) that this update leaves out. Send the full "
+                "distractors list, as get_quiz_question shows it, or [] to delete them. Nothing was written."
+            )
         sent_left = {a["id"]: a["answer_match_left"] for a in answers if "id" in a}
+        all_known = len(sent_left) == len(answers)
         for old in stored:
+            if all_known and old.get("id") not in sent_left:
+                continue  # removed on purpose; the preview and result say so
             # Canvas shows left_html instead of left, and only an unchanged left keeps it.
             if old.get("left_html") and sent_left.get(old.get("id")) != old.get("left") and (
                 visible(old["left_html"])[1] or not old.get("left")
             ):
                 return {}, (
                     f"❌ Pair {old.get('id')} has an image or other formatting on its left side that this change "
-                    "would delete. Leave that side as it is, or edit it in Canvas. Nothing was written."
+                    "would delete. Send that pair's left text unchanged, with its id, or edit it in Canvas. "
+                    "Nothing was written."
                 )
         match_ids = {m.get("text"): m.get("match_id") for m in (current or {}).get("matches") or [] if isinstance(m, dict)}
         for answer in answers:
@@ -616,7 +651,7 @@ def stored_view(question: dict[str, Any]) -> dict[str, Any]:
         "answers": [_content(a) for a in answers],
         "correct_answers": None if matching else [float(a.get("weight", 100) or 0) for a in answers],
         "answer_feedback": [_feedback(a, "comments") for a in answers],
-        "distractors": sorted((question.get("matching_answer_incorrect_matches") or "").split("\n")) if matching else None,
+        "distractors": sorted(distractor_texts(question)) if matching else None,
     }
 
 
@@ -633,7 +668,7 @@ def formatting_changes(new: dict[str, Any], old: dict[str, Any]) -> list[str]:
         for ours, theirs in (("correct_feedback", "correct_comments"), ("incorrect_feedback", "incorrect_comments"),
                              ("general_feedback", "neutral_comments")):
             fields[ours] = question.get(f"{theirs}_html") or ""
-        fields["answers"] = [a.get("html") or "" for a in answers]
+        fields["answers"] = [a.get("left_html") or a.get("html") or "" for a in answers]
         fields["answer_feedback"] = [a.get("comments_html") or "" for a in answers]
         return fields
 

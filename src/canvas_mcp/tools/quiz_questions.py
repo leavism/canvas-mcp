@@ -110,6 +110,27 @@ def _changed(new: dict[str, Any], old: dict[str, Any], new_raw: dict[str, Any], 
     return ", ".join(fields + subtle)
 
 
+def _correct_ids(answers: list[dict[str, Any]], weight: str) -> set[Any]:
+    return {a.get("id") for a in answers if float(a.get(weight) or 0) == 100}
+
+
+def _regrade_note(option: str, sent: bool) -> str:
+    notice = (
+        "students who answered see that the quiz was regraded, and their past attempts show the new version"
+    )
+    if option != "no_regrade":
+        return f"(runs when the quiz is saved in Canvas: scores change, and {notice})"
+    if sent:
+        return (
+            "(keeps scores, and cancels a regrade chosen for this question since the last Save. After Save, "
+            f"{notice})"
+        )
+    return (
+        "(scores and past attempts stay as they are. A regrade chosen for this question since the last Save would "
+        "still run; to cancel it, resend the question unchanged with no_regrade)"
+    )
+
+
 def _change_lines(current: dict[str, Any], payload: dict[str, Any]) -> list[str]:
     """What an update changes, for the preview: fields, correctness flips, removed answers."""
     lines = ["  Changes: " + (_changed(sent_view(payload), stored_view(current), payload, current) or "none")]
@@ -284,7 +305,7 @@ def register_educator_quiz_question_tools(mcp: FastMCP) -> None:
             quiz_id: Classic quiz ID
             question_id: Question ID (from list_quiz_questions)
             question: The complete new question
-            regrade_option: Required once students may have submitted. no_regrade keeps scores and cancels a regrade still waiting for Save; current_and_previous_correct credits the old and new correct answers; current_correct_only credits only the new one; full_credit gives everyone full points. Only no_regrade works outside multiple_choice, true_false and multiple_answers
+            regrade_option: Required once students may have submitted. no_regrade keeps scores; current_and_previous_correct credits the old and new correct answers; current_correct_only credits only the new one; full_credit gives everyone full points. Only no_regrade works outside multiple_choice, true_false and multiple_answers
             expect_question_sha256: question_sha256 when you read it; refuse if it changed
             confirmation_token: Token from the preview, when one was required
         """
@@ -321,9 +342,17 @@ def register_educator_quiz_question_tools(mcp: FastMCP) -> None:
                     "then pass regrade_option. Nothing was written."
                 )
             if question.question_type in REGRADABLE_TYPES:
-                # Sent for no_regrade too: without it, a regrade chosen earlier
-                # for this question would still run at the next Save.
-                payload["regrade_option"] = regrade_option
+                # Any option, no_regrade included, makes Canvas run a regrade at
+                # the next Save: scores stay, but students see a notice and their
+                # attempts get the new question. So send no_regrade only when the
+                # answer key changes, or to cancel an earlier choice (a resend
+                # that changes nothing).
+                if (
+                    regrade_option != "no_regrade"
+                    or _correct_ids(payload["answers"], "answer_weight") != _correct_ids(current.get("answers") or [], "weight")
+                    or not _changed(sent_view(payload), stored_view(current), payload, current)
+                ):
+                    payload["regrade_option"] = regrade_option
             elif regrade_option != "no_regrade":
                 return (
                     f"❌ Canvas can't regrade {question.question_type} questions. Pass "
@@ -339,9 +368,7 @@ def register_educator_quiz_question_tools(mcp: FastMCP) -> None:
                     *_question_lines(current),
                     f"  Submissions: {_submissions_label(quiz)}",
                     *_change_lines(current, payload),
-                    f"  Regrade: {regrade_option}"
-                    + (" (also cancels a regrade chosen for this question since the last Save)"
-                       if regrade_option == "no_regrade" else " (runs when the quiz is saved in Canvas; changes scores)"),
+                    f"  Regrade: {regrade_option} {_regrade_note(regrade_option, 'regrade_option' in payload)}",
                 ])
                 return preview_with_token(
                     _UPDATE_QUESTION_GUARD, fingerprint, "update_quiz_question", preview, action="update"

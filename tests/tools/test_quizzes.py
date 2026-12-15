@@ -721,3 +721,33 @@ async def test_school_theme_files_do_not_affect_quiz_settings(tools, canvas):
     sha = re.compile(r"settings_sha256: (\w+)")
     assert sha.search(plain).group(1) == sha.search(themed).group(1)
     assert without_theme_files({"error": "x"}) == {"error": "x"}
+
+
+@pytest.mark.asyncio
+async def test_formatting_only_description_edit_is_reported(tools, canvas):
+    canvas.quizzes[501].update(published=True, unpublishable=False)
+    result = await tools["update_quiz"](COURSE, 501, description="<p>Read <strong>chapter 5.</strong></p>")
+    assert "Changed: description (formatting or spacing only)" in result and "regrade" in result
+    again = await tools["update_quiz"](COURSE, 501, description="<p>Read <strong>chapter 5.</strong></p>")
+    assert "Changed: nothing" in again and "regrade" not in again
+
+
+@pytest.mark.asyncio
+async def test_description_read_at_a_themed_school_can_be_edited(tools, canvas):
+    from canvas_mcp.tools import student_quizzes as mod
+
+    themed = {**canvas.quizzes[501], "description": (
+        '<link rel="stylesheet" href="https://f.example/a.css"><p>Read chapter 5.</p>'
+        '<script src="https://f.example/a.js"></script>')}
+
+    async def get(method, endpoint, **kwargs):
+        return themed if endpoint.endswith("/quizzes/501") else {"error": "HTTP error: 404"}
+
+    with patch.object(mod, "resolve_numeric_course_id", return_value=(COURSE, None)), \
+         patch.object(mod, "get_course_code", return_value="CS 101"), \
+         patch.object(mod, "fetch_all_paginated_results", return_value=[]), \
+         patch.object(mod, "make_canvas_request", side_effect=get):
+        shown = await _capture(mod.register_student_quiz_tools)["get_quiz_details"](COURSE, quiz_id=501)
+    html = re.search(r"inside>>>\n(.*?)\n<<<END", shown.split("Description:", 1)[1], re.DOTALL).group(1)
+    assert html == "<p>Read chapter 5.</p>"
+    assert "✅" in await tools["update_quiz"](COURSE, 501, description=html.replace("5", "6"))

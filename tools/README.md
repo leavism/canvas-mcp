@@ -1073,7 +1073,7 @@ All types also take optional `name`, `correct_feedback`, `incorrect_feedback` an
 #### `update_quiz_question`
 Replace a question with the complete version you pass. Read it with `get_quiz_question` first: answers left out are deleted. Unchanged answers keep their IDs, and a reworded answer keeps its ID if you pass `id`; regrading relies on them. Omitted `name` and feedback are kept, and an empty string clears them. The type can't change.
 
-Once students may have submitted, `regrade_option` is required (`no_regrade`, `current_and_previous_correct`, `current_correct_only`, `full_credit`; only `no_regrade` outside multiple choice, true/false and multiple answers) and the update is two-step. Canvas runs a regrade when the quiz is next saved there; `no_regrade` also cancels one that is still waiting, and changing a quiz setting before Save drops it.
+Once students may have submitted, `regrade_option` is required (`no_regrade`, `current_and_previous_correct`, `current_correct_only`, `full_credit`; only `no_regrade` outside multiple choice, true/false and multiple answers) and the update is two-step. Canvas runs a regrade when the quiz is next saved there; changing a quiz setting before Save drops it. To cancel one that is still waiting, resend the question unchanged with `no_regrade`. For a matching question, send its full `distractors` list, or `[]` to delete them.
 
 **Parameters:** `course_identifier`, `quiz_id`, `question_id`, `question`, `regrade_option`, `expect_question_sha256`, `confirmation_token` (last three optional)
 

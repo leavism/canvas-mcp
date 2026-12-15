@@ -208,7 +208,7 @@ Content access tools available to all authenticated users.
 | `bulk_update_pages` | Update multiple pages at once |
 | `list_modules` | List course modules |
 | `create_module` | Create a new module |
-| `update_module` | Update module settings. Publishing or unpublishing also does it to every item inside; two calls (preview, then token) when that changes any item |
+| `update_module` | Update module settings. Publishing or unpublishing also does it to every item inside; two calls (preview, then token) when that changes any item or opens published work in a hidden module. `create_module` always creates it unpublished |
 | `delete_module` | Delete a module |
 | `add_module_item` | Add content to a module |
 | `update_module_item` | Update module item settings |

@@ -24,7 +24,7 @@ from canvas_mcp.core.quiz_question_schema import QuizQuestionInput
 COURSE, QUIZ = "60366", 501
 TOKEN_RE = re.compile(r"Confirmation token: (\S+)")
 ADAPTER = TypeAdapter(QuizQuestionInput)
-KNOWN = {"p", "b", "code", "pre", "em", "strong", "br", "span", "div", "ul", "li", "img", "iframe"}
+KNOWN = {"p", "b", "code", "pre", "em", "strong", "br", "span", "div", "ul", "li", "img", "iframe", "sub", "sup"}
 
 
 def q(**fields: Any):
@@ -448,7 +448,7 @@ async def test_after_submissions_update_needs_regrade_choice_and_token(call, can
     args = {"question_id": 101, "question": FLIPPED, "regrade_option": "current_and_previous_correct"}
     preview = await call("update_quiz_question", **args)
     assert f"Answer {first_id} becomes correct" in preview and f"Answer {second_id} becomes incorrect" in preview
-    assert f"Answer {third_id} is removed" in preview and "changes scores" in preview
+    assert f"Answer {third_id} is removed" in preview and "scores change" in preview
     assert len(canvas.writes()) == 1
     token = TOKEN_RE.search(preview).group(1)
 
@@ -683,7 +683,7 @@ async def test_no_regrade_cancels_an_earlier_choice(call, canvas):
     await call("create_quiz_question", question=MC)
     canvas.quiz.update(published=True, unpublishable=False)
     sent = []
-    for option, expected in (("full_credit", "is queued"), ("no_regrade", "cancels")):
+    for option, expected in (("full_credit", "before changing any setting"), ("no_regrade", "cancels")):
         args = {"question_id": 101, "question": FLIPPED, "regrade_option": option}
         preview = await call("update_quiz_question", **args)
         done = await call("update_quiz_question", **args, confirmation_token=TOKEN_RE.search(preview).group(1))
@@ -761,7 +761,9 @@ async def test_school_theme_files_are_neither_shown_nor_sent_back(call, canvas, 
     shown = await call("get_quiz_question", question_id=101)
     assert "theme.css" not in shown and "theme.js" not in shown
     text = _unfence(shown.split("Question text (HTML):", 1)[1])
-    result = await call("update_quiz_question", question_id=101, question={**VALID[kind], "question_text": text})
+    sha = re.search(r"question_sha256: ([0-9a-f]{64})", shown).group(1)
+    result = await call("update_quiz_question", question_id=101, question={**VALID[kind], "question_text": text},
+                        expect_question_sha256=sha)
     assert "Changed: nothing (already as requested)" in result, result
     assert "theme." not in json.dumps(canvas.writes())
 
@@ -772,3 +774,56 @@ def test_plain_text_answers_about_link_tags_are_kept():
     tag = '<link rel="stylesheet" href="a.css">'
     record = {"question_text": THEME[0] * 2 + "<p>x</p>" + THEME[1] * 2, "answers": [{"text": tag, "html": ""}]}
     assert without_theme_files(record) == {"question_text": "<p>x</p>", "answers": [{"text": tag, "html": ""}]}
+
+
+@pytest.mark.asyncio
+async def test_options_of_a_copied_matching_question_are_shown_and_kept(call, canvas):
+    """Course copy leaves distractors only in ``matches`` (qti_exporter associate_interaction.rb)."""
+    await call("create_quiz_question", question={**VALID["matching"], "distractors": ["x >>> 2", "Bear"]})
+    canvas.questions[101]["matching_answer_incorrect_matches"] = None
+    assert sorted(_unfence((await call("get_quiz_question", question_id=101)).split("matches:", 1)[1]).split("\n")) == ["Bear", "x >>> 2"]
+    without = {k: v for k, v in VALID["matching"].items() if k != "distractors"}
+    refused = await call("update_quiz_question", question_id=101, question={**without, "points": 4})
+    assert "2 extra wrong option(s)" in refused and len(canvas.writes()) == 1
+    kept = await call("update_quiz_question", question_id=101, question={**without, "points": 4, "distractors": ["x >>> 2", "Bear"]})
+    assert "Changed: points\n" in kept
+    gone = await call("update_quiz_question", question_id=101, question={**without, "points": 4, "distractors": []})
+    assert "Changed: distractors\n" in gone
+
+
+@pytest.mark.asyncio
+async def test_correcting_one_side_of_a_formatted_pair_keeps_the_other(call, canvas):
+    await call("create_quiz_question", question=VALID["matching"])
+    pair = canvas.questions[101]["answers"][0]
+    pair["left_html"] = pair["html"] = "<p>d<sub>o</sub>g</p>"
+    canvas.quiz.update(published=True, unpublishable=False)
+    same = {"question_id": 101, "question": {**VALID["matching"], "points": 4}, "regrade_option": "no_regrade"}
+    assert "Changes: points\n" in await call("update_quiz_question", **same)
+    canvas.quiz.update(published=False, unpublishable=True)
+    fixed = {**VALID["matching"], "pairs": [{"left": "dog", "right": "woof"}, *VALID["matching"]["pairs"][1:]]}
+    assert "✅" in await call("update_quiz_question", question_id=101, question=fixed)
+    stored = canvas.questions[101]["answers"][0]
+    assert (stored["id"], stored["right"], stored["left_html"]) == (pair["id"], "woof", "<p>d<sub>o</sub>g</p>")
+
+
+@pytest.mark.asyncio
+async def test_a_picture_pair_can_be_removed_on_purpose(call, canvas):
+    await call("create_quiz_question", question=VALID["matching"])
+    pair = canvas.questions[101]["answers"][0]
+    pair["left_html"] = pair["html"] = '<p><img src="/courses/1/files/5/preview"></p>'
+    fewer = {**VALID["matching"], "pairs": VALID["matching"]["pairs"][1:]}
+    assert "✅" in await call("update_quiz_question", question_id=101, question=fewer)
+    assert len(canvas.questions[101]["answers"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_typo_fix_with_no_regrade_starts_no_regrade(call, canvas):
+    """Canvas runs a regrade, with a notice to students, for any option it is sent."""
+    await call("create_quiz_question", question=MC)
+    canvas.quiz.update(published=True, unpublishable=False)
+    for question, sent in (({**MC, "question_text": "<p>Pick one.</p>"}, False), (FLIPPED, True)):
+        args = {"question_id": 101, "question": question, "regrade_option": "no_regrade"}
+        preview = await call("update_quiz_question", **args)
+        assert ("past attempts stay as they are" in preview) is not sent and ("was regraded" in preview) is sent
+        await call("update_quiz_question", **args, confirmation_token=TOKEN_RE.search(preview).group(1))
+        assert ("regrade_option" in canvas.writes()[-1][2]["question"]) is sent

@@ -1784,6 +1784,19 @@ def register_educator_discussion_tools(mcp: FastMCP) -> None:
                 f"(anonymous_state: {topic['anonymous_state']}). "
                 "Open it in the Canvas UI to edit it. Nothing was written."
             )
+        if topic.get("assignment_id") and ("delayed_post_at" in data or "lock_at" in data):
+            # Canvas ignores a graded topic's own dates, so it would stay open.
+            return (
+                f"This discussion is graded, so Canvas uses the dates of assignment {topic['assignment_id']}, not the "
+                "discussion's. Set them with update_assignment: unlock_at for when it opens, lock_at for when it "
+                "closes. To close it now, pass locked=True here. Nothing was written."
+            )
+        if (
+            "lock_at" in data and "delayed_post_at" not in data and published is None
+            and topic.get("published") is False and not topic.get("is_announcement")
+        ):
+            # Canvas publishes a draft when its lock date changes. Keep it a draft.
+            data["published"] = False
 
         if guard.active:
 

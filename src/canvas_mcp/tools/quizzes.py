@@ -43,7 +43,12 @@ from ..core.cache import get_course_code, resolve_numeric_course_id
 from ..core.client import fetch_all_paginated_results, make_canvas_request
 from ..core.dates import format_date, parse_date, typed_date
 from ..core.html import strip_html_tags
-from ..core.quiz_question_schema import html_problem, visible, without_theme_files
+from ..core.quiz_question_schema import (
+    distractor_texts,
+    html_problem,
+    visible,
+    without_theme_files,
+)
 from ..core.untrusted_content import (
     FENCE_LEAK_ERROR,
     contains_fence_markers,
@@ -512,10 +517,10 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         ):
             if question.get(key):
                 lines.append(f"  {label}: {fence_exact(question[key], 'question feedback', is_html=key.endswith('_html'))}")
-        if question.get("matching_answer_incorrect_matches"):
+        if distractors := distractor_texts(question):
             lines.append(
                 "  Extra (distractor) matches: "
-                + fence_exact(question["matching_answer_incorrect_matches"], "quiz distractors")
+                + fence_exact("\n".join(distractors), "quiz distractors")
             )
         answers = question.get("answers") or []
         lines.append(f"  Answers ({len(answers)}):")
@@ -815,18 +820,19 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         changed = [
             (k, v) for k, v in sorted(fields.items()) if k == "access_code" or not _same(k, v, current.get(k))
         ]
+        names = [f"{k} → {_secret_free_value(k, v)}" if k in ("access_code", "published") else k for k, v in changed]
+        if "description" not in names and (current.get("description") or "") != (stored.get("description") or ""):
+            names.append("description (formatting or spacing only)")
         lines = [
             f"✅ Updated quiz {fence_untrusted_inline(stored.get('title'), 'quiz title')} in {course_display}.",
             *_quiz_summary(stored),
-            "  Changed: " + (", ".join(
-                f"{k} → {_secret_free_value(k, v)}" if k in ("access_code", "published") else k for k, v in changed
-            ) or "nothing (already as requested)"),
+            "  Changed: " + (", ".join(names) or "nothing (already as requested)"),
         ]
         if published is True and current.get("published"):
             lines.append(
                 f"  The quiz was already published, so this did not update the copy students take. {SNAPSHOT_RULE}"
             )
-        if changed and current.get("published") and submissions is not False:
+        if names and current.get("published") and submissions is not False:
             lines.append(
                 "  If a regrade was waiting for Save, this change dropped it: repeat update_quiz_question with the "
                 "same regrade_option, then click Save in Canvas."

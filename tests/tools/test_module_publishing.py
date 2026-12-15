@@ -83,8 +83,9 @@ async def test_publishing_names_the_drafts_it_would_open():
 
 
 @pytest.mark.asyncio
-async def test_publishing_a_hidden_module_names_published_work_it_releases():
-    exam = item(1, "Quiz", "Final exam", True)
+@pytest.mark.parametrize("kind", ["Quiz", "Assignment", "Discussion", "ExternalTool"])
+async def test_publishing_a_hidden_module_names_published_work_it_releases(kind):
+    exam = item(1, kind, "Final exam", True)
     preview, _ = await confirm(FakeCanvas(False, [exam, item(2, "SubHeader", "Readings", False)]), published=True)
     assert "Final exam" in preview and "already published" in preview and "Readings" in preview
     alone = FakeCanvas(False, [copy.deepcopy(exam)])

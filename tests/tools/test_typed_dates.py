@@ -131,3 +131,59 @@ async def test_posts_show_the_schedule_canvas_stored(tool):
                            tool, args, delayed_post_at="2026-12-18", lock_at="2026-12-20")
     # The stubbed reply has no dates: say so instead of implying they were kept.
     assert "Posts: not returned by Canvas" in result and "Locks: not returned by Canvas" in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("module, registrars, tool, args, argument, key, expected",
+                         [c for c in CASES if c[4] in ("due_at", "lock_at")],
+                         ids=[i for i, c in zip(IDS, CASES, strict=True) if c[4] in ("due_at", "lock_at")])
+async def test_a_midnight_deadline_writes_nothing(module, registrars, tool, args, argument, key, expected):
+    result, sent = await _run(module, registrars, tool, args, **{argument: "2026-12-19T00:00"})
+    assert sent == [] and "midnight" in result
+
+
+TOPICS = ["register_shared_discussion_tools", "register_educator_discussion_tools"]
+
+
+async def _update_topic(topic, **kwargs):
+    async def request(method, endpoint, data=None, **_):
+        sent.extend([data] if method == "put" else [])
+        return {**topic, **(data or {})}
+
+    sent: list = []
+    captured: dict = {}
+    mcp = FastMCP("t")
+    original = mcp.tool
+    mcp.tool = lambda *a, **k: (lambda fn: (captured.__setitem__(fn.__name__, fn), original(*a, **k)(fn))[1])
+    for registrar in TOPICS:
+        getattr(discussions, registrar)(mcp)
+    with patch.object(discussions, "make_canvas_request", side_effect=request), \
+         patch.object(discussions, "get_course_code", AsyncMock(return_value="CS 101")), \
+         patch.object(discussions, "get_course_id", AsyncMock(return_value="1")):
+        return await captured["update_discussion_topic"]("1", 5, **kwargs), sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [{}, {"find": "Hi", "replace": "Hello"}])
+async def test_a_lock_date_keeps_a_draft_discussion_a_draft(extra):
+    """Canvas publishes a draft whose dates change (process_future_date_parameters)."""
+    draft = {"id": 5, "title": "T", "message": "Hi", "published": False}
+    _, sent = await _update_topic(draft, lock_at="2026-12-20", **extra)
+    assert sent[0]["published"] is False and "lock_at" in sent[0]
+    for topic, arguments in (
+        ({**draft, "published": True}, {"lock_at": "2026-12-20"}),
+        ({**draft, "is_announcement": True}, {"lock_at": "2026-12-20"}),
+        (draft, {"delayed_post_at": "2026-12-18"}),
+    ):
+        _, sent = await _update_topic(topic, **arguments)
+        assert "published" not in sent[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("argument", ["lock_at", "delayed_post_at"])
+async def test_dates_on_a_graded_discussion_are_sent_to_the_assignment(argument):
+    graded = {"id": 5, "title": "T", "message": "Hi", "published": True, "assignment_id": 77}
+    result, sent = await _update_topic(graded, **{argument: "2026-12-20"})
+    assert sent == [] and "assignment 77" in result and "update_assignment" in result
+    _, sent = await _update_topic(graded, title="New")
+    assert sent == [{"title": "New"}]

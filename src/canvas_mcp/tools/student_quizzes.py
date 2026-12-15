@@ -42,6 +42,7 @@ from mcp.types import ToolAnnotations
 from ..core.cache import get_course_code, resolve_numeric_course_id
 from ..core.client import fetch_all_paginated_results, make_canvas_request
 from ..core.dates import format_date, parse_date
+from ..core.quiz_question_schema import without_theme_files
 from ..core.tool_results import FULL_CONTENT_TOOL_META
 from ..core.untrusted_content import (
     fence_untrusted,
@@ -770,7 +771,7 @@ def register_student_quiz_tools(mcp: FastMCP) -> None:
             if _is_new_quiz(assignment):
                 lines = [f"New Quiz in {course_display}:"]
                 lines.extend(_new_quiz_block(assignment))
-                description = assignment.get("description")
+                description = without_theme_files(assignment).get("description")
                 if description:
                     lines.append("Description:")
                     lines.append(fence_untrusted(description, "quiz description"))
@@ -863,7 +864,7 @@ def register_student_quiz_tools(mcp: FastMCP) -> None:
                     assignment.get("submission"), assignment.get("points_possible")
                 )
             )
-        description = quiz.get("description")
+        description = without_theme_files(quiz).get("description")
         if description:
             lines.append("Description:")
             lines.append(fence_untrusted(description, "quiz description"))

@@ -2321,7 +2321,7 @@
           "type": "boolean",
           "required": false,
           "default": true,
-          "description": "Whether the module is published (default: True)"
+          "description": "No effect on creation: Canvas creates every module unpublished; publish with update_module"
         }
       ],
       "returns": "Created module details including ID, name, and position",
