@@ -8,7 +8,11 @@ from typing import Any
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from canvas_mcp.core.new_quiz_schema import NewQuizQuestionInput, clean_item
+from canvas_mcp.core.new_quiz_schema import (
+    NewQuizQuestionInput,
+    answer_ids,
+    clean_item,
+)
 
 from .test_new_quizzes import (  # noqa: F401  (fixtures)
     QUIZ,
@@ -272,18 +276,38 @@ async def test_locked_answers_stay_locked_when_the_order_changes(call, canvas): 
     assert entry(canvas)["properties"]["shuffle_rules"]["choices"] == {"to_lock": [0], "shuffled": True}
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("kind, field, extra", [
+ADD_AND_REMOVE = pytest.mark.parametrize("kind, field, extra", [
     ("multiple_choice", "answers", {"text": "New", "correct": False}), ("ordering", "answers", {"text": "New"}),
     ("matching", "pairs", {"left": "New", "right": "bark"}),
 ])
-async def test_adding_or_removing_answers_is_refused(call, canvas, kind, field, extra):  # noqa: F811
+
+
+def with_one_correct(rows):
+    return [{**r, "correct": n == 0} if "correct" in r else r for n, r in enumerate(rows)]
+
+
+@pytest.mark.asyncio
+@ADD_AND_REMOVE
+async def test_answers_can_be_added_and_removed(call, canvas, kind, field, extra):  # noqa: F811
     question_id = await add(call, canvas, VALID[kind])
-    for rows in ([*VALID[kind][field], extra], VALID[kind][field][:2]):
-        rows = [{**r, "correct": n == 0} if "correct" in r else r for n, r in enumerate(rows)]
-        result = await call("save_new_quiz_question", question_id=question_id, question={**VALID[kind], field: rows})
-        assert "delete the question and save it as a new one" in result
-    assert len(canvas.writes()) == 1
+    before = answer_ids(canvas.items[QUIZ][0])
+    more = {**VALID[kind], field: with_one_correct([*VALID[kind][field], extra])}
+    result = await call("save_new_quiz_question", question_id=question_id, question=more)
+    assert "✅" in result and "Removed" not in result, result
+    assert answer_ids(canvas.items[QUIZ][0]) > before and len(answer_ids(canvas.items[QUIZ][0])) == 4
+    fewer = {**VALID[kind], field: with_one_correct(VALID[kind][field][:2])}
+    result = await call("save_new_quiz_question", question_id=question_id, question=fewer)
+    assert "✅" in result and "Removed 2 " in result and answer_ids(canvas.items[QUIZ][0]) < before
+
+
+@pytest.mark.asyncio
+@ADD_AND_REMOVE
+async def test_blank_answers_left_behind_are_reported(call, canvas, kind, field, extra):  # noqa: F811
+    canvas.leaves_ghosts = True
+    question_id = await add(call, canvas, VALID[kind])
+    fewer = {**VALID[kind], field: with_one_correct(VALID[kind][field][:2])}
+    result = await call("save_new_quiz_question", question_id=question_id, question=fewer)
+    assert "Stored differently than sent" in result and "✅" not in result
 
 
 @pytest.mark.asyncio
@@ -529,9 +553,7 @@ async def test_distractors_with_line_breaks_are_shown_apart(call, canvas):  # no
 async def test_question_under_a_stimulus_is_not_to_be_deleted_and_readded(call, canvas):  # noqa: F811
     question_id = await add(call, canvas, MC)
     canvas.items[QUIZ][0]["stimulus_quiz_entry_id"] = "3"
-    more = {**MC, "answers": [*MC["answers"], {"text": "D", "correct": False}]}
     note = "can't be attached"
-    assert note in await call("save_new_quiz_question", question_id=question_id, question=more)
     assert note in await call("save_new_quiz_question", question_id=question_id, question=VALID["essay"])
     preview = await call("delete_new_quiz_question", question_id=question_id)
     assert note in preview and '"stimulus_quiz_entry_id":"3"' in preview

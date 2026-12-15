@@ -9,7 +9,9 @@ what other projects reported (docs read 2026-12-14), not from our own mapping:
   ``result_view_settings`` whole;
 - ``max_attempts`` without ``attempt_limit`` means unlimited;
 - the assignment group can be ignored on create;
-- choices are merged by ID on update, so new IDs leave ghosts behind;
+- an update replaces the nested parts of a question whole (checked on a real
+  Canvas, 2026-12-15); with ``leaves_ghosts`` old answers stay behind, blank, as
+  one project reported;
 - question text is sanitized, answer HTML is not;
 - wrong scoring algorithms and empty scoring data are refused with a 422.
 """
@@ -69,6 +71,7 @@ class FakeService:
         self.ignores_group_on_create = False
         self.before: dict[tuple[str, str], Any] = {}
         self.page_size = 100
+        self.leaves_ghosts = False
         self.module_items: dict[str, dict[str, Any]] = {}
 
     # -- records --------------------------------------------------------------
@@ -267,7 +270,7 @@ class FakeService:
             if record["status"] == "immutable":
                 return reply(422, {"errors": {"base": ["cannot update an immutable item"]}})
             merged = {**record["entry"], **entry}
-            if "interaction_data" in entry:
+            if "interaction_data" in entry and self.leaves_ghosts:
                 merged["interaction_data"] = self.merge_data(record["entry"].get("interaction_data"), entry["interaction_data"])
             if problem := self.check_entry(merged):
                 return problem

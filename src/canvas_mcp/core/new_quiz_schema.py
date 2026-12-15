@@ -6,12 +6,14 @@ without an error, so callers here never supply raw Canvas keys or new IDs and
 every cross-reference is built by this module.
 
 Facts that shape the mapping. The question field names come from Canvas's docs;
-the behaviours marked * are reports by other projects, not tried in our course:
+the behaviours marked * are reports by other projects, the rest was checked on
+a real Canvas on 2026-12-15:
 
-- An update merges ``interaction_data`` by ID*: new IDs for existing answers
-  leave the old ones behind as blank choices. So an update keeps exactly the
-  stored set of IDs, and adding or removing answers means a new question.
-- Some replies use camelCase for a few keys (``itemBody``) and some snake_case.
+- An update replaces the nested parts of a question (answers, key, feedback)
+  whole, so everything that should stay is sent again. One project saw old
+  answers left behind as blank ones*; reading back after a save catches that.
+- All seven types, their answers and HTML come back exactly as sent.
+- Some replies use camelCase for a few keys (``itemBody``) and some snake_case*.
 - Question text is sanitized, but answer HTML is stored exactly as sent*, so
   scripts and event handlers are refused here.
 - Course images come back with a link that expires, and the real one in
@@ -315,6 +317,13 @@ def stored_choices(entry: dict[str, Any]) -> list[dict[str, Any]]:
     return choices
 
 
+def answer_ids(item: dict[str, Any]) -> set[str]:
+    """IDs of the answers or pairs of a question that has them."""
+    entry = _dict(item.get("entry"))
+    pairs = _rows(_dict(entry.get("interaction_data")).get("questions"))
+    return {str(row.get("id")) for row in [*stored_choices(entry), *pairs]}
+
+
 def question_type(item: dict[str, Any]) -> str:
     """Our name for the item's type, or Canvas's own when these tools don't cover it."""
     if item.get("entry_type") != "Item":
@@ -550,9 +559,9 @@ def _match_ids(
 ) -> tuple[list[str], set[str], str | None]:
     """(ID per row, IDs given by elimination, error).
 
-    ``rows`` and ``stored`` pair an ID with what a reader sees. On update every
-    stored ID is used exactly once, because Canvas keeps an ID that is missing
-    from an update as a blank answer.
+    ``rows`` and ``stored`` pair an ID with what a reader sees. On update an
+    unchanged row keeps its ID, a reworded one takes over a free ID, and an
+    added one gets a new ID. Stored IDs that no row uses are removed.
     """
     explicit = [i for i, _ in rows if i is not None]
     if creating:
@@ -564,12 +573,6 @@ def _match_ids(
         return [], set(), f"❌ This question has no {what} with ID {unknown[0]}. Nothing was written."
     if len(set(explicit)) != len(explicit):
         return [], set(), f"❌ Two {what}s use the same id. Nothing was written."
-    if len(rows) != len(stored):
-        return [], set(), (
-            f"❌ The question has {len(stored)} {what}s and this update sends {len(rows)}. Canvas can leave blank ones "
-            f"behind when {what}s are added or removed, so delete the question and save it as a new one (position puts "
-            "it in the same place). Nothing was written."
-        )
     free = [(i, key) for i, key in stored if i not in set(explicit)]
     ids = [i for i, _ in rows]
     for index, (row_id, key) in enumerate(rows):
@@ -586,9 +589,11 @@ def _match_ids(
             free = [pair for pair in free if pair[0] != same[0]]
     guessed = set()
     for index, found in enumerate(ids):
-        if found is None:
+        if found is None and free:
             ids[index] = free.pop(0)[0]
             guessed.add(ids[index])
+        elif found is None:
+            ids[index] = _new_id()
     return [i for i in ids if i is not None], {i for i in guessed if i is not None}, None
 
 
@@ -788,8 +793,8 @@ def to_item(question: AnyNewQuestion, current: dict[str, Any] | None = None) -> 
     """The complete ``item`` payload, or an error.
 
     ``current`` is the stored item (from :func:`clean_item`) on update. What
-    the caller left out is taken from it and sent again: whether Canvas merges
-    or replaces the nested parts of a question is not documented.
+    the caller left out is taken from it and sent again: Canvas replaces the
+    nested parts of a question whole.
     """
     old = _dict((current or {}).get("entry"))
     creating = current is None

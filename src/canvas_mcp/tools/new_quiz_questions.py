@@ -24,6 +24,7 @@ from ..core.client import make_canvas_request
 from ..core.new_quiz_schema import (
     AnyNewQuestion,
     NewQuizQuestionInput,
+    answer_ids,
     clean_item,
     differences,
     edit_refusal,
@@ -139,9 +140,9 @@ def register_new_quiz_question_tools(mcp: FastMCP) -> None:
 
         To replace: read it with get_new_quiz (question_id) and send the whole
         question. Title, feedback and options are kept when left out; ""
-        clears text. Pass an answer's id when rewording it. The type and the
-        number of answers or pairs can't change: delete the question and add a
-        new one instead.
+        clears text. Answers and pairs left out are removed. Pass an answer's
+        id when rewording it. The type can't change: delete the question and
+        add a new one instead.
 
         question_text, html and all feedback are HTML: write code's < and > as
         &lt; and &gt; there. An answer's text, and both sides of a matching
@@ -192,7 +193,7 @@ def register_new_quiz_question_tools(mcp: FastMCP) -> None:
                 )
         payload, error = to_item(question, current)
         if error:
-            return "\n".join([error, *stimulus_note(current or {})])
+            return error
         wanted = item_view(clean_item(payload))
         places = len(items) + (0 if current else 1)
         if position is not None:
@@ -251,6 +252,8 @@ def register_new_quiz_question_tools(mcp: FastMCP) -> None:
             if position is not None and after.index(stored) != items.index(current):
                 fields.append("position")
             lines.append(f"  Changed: {', '.join(fields) or 'nothing (already as requested)'}")
+            if removed := len(answer_ids(current) - answer_ids(stored)):
+                lines.append(f"  Removed {removed} {'pair' if question.question_type == 'matching' else 'answer'}(s) that weren't sent.")
             if not fields and formatting_changes(clean_item(payload), stored):
                 lines.append("  Canvas kept its own HTML. It reads the same but is formatted differently from yours.")
         if position is not None and after.index(stored) + 1 != position:
