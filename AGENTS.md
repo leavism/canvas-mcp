@@ -208,7 +208,7 @@ Content access tools available to all authenticated users.
 | `bulk_update_pages` | Update multiple pages at once |
 | `list_modules` | List course modules |
 | `create_module` | Create a new module |
-| `update_module` | Update module settings |
+| `update_module` | Update module settings. Publishing or unpublishing also does it to every item inside; two calls (preview, then token) when that changes any item |
 | `delete_module` | Delete a module |
 | `add_module_item` | Add content to a module |
 | `update_module_item` | Update module item settings |
@@ -470,7 +470,7 @@ on HTTP unless enabled by `ALLOWED_WRITE_TOOLS`.
 - Access data outside user's Canvas permissions
 - Bypass Canvas API rate limits
 - Access other students' data (for student users)
-- Take quizzes, start quiz attempts, or read quiz questions and answers (quiz tools are read-only awareness)
+- Take quizzes or start quiz attempts. Reading quiz questions and answers needs the educator quiz tools and edit rights on the quiz
 - Modify Canvas system configuration
 
 ### Known Canvas API Limitations

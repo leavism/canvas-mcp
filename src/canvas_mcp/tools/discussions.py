@@ -13,7 +13,13 @@ from ..core.cache import get_course_code, get_course_id
 from ..core.client import fetch_all_paginated_results, make_canvas_request
 from ..core.config import get_config
 from ..core.credentials import is_http_request_active
-from ..core.dates import format_date, parse_date, truncate_text
+from ..core.dates import (
+    format_date,
+    invalid_date_error,
+    parse_date,
+    parse_local_date,
+    truncate_text,
+)
 from ..core.guarded_edit import (
     BodyGuard,
     body_sha256,
@@ -449,6 +455,23 @@ async def _read_unservable_topic(
             )
         return discussion, None
     return None, f"{_unservable_topic_message(prefix, topic_id, match)}\nAlso, {reason}"
+
+
+def _schedule_fields(delayed_post_at: str | None, lock_at: str | None) -> tuple[dict[str, str], str | None]:
+    """The posting schedule to send, or an error.
+
+    Refuse a date that can't be read before anything is sent: Canvas may ignore
+    it, and then a post meant for later is visible at once.
+    """
+    fields: dict[str, str] = {}
+    for name, value, end_of_day in (("delayed_post_at", delayed_post_at, False), ("lock_at", lock_at, True)):
+        if not value:
+            continue
+        parsed = parse_local_date(value, end_of_day=end_of_day)
+        if parsed is None:
+            return {}, invalid_date_error(name, value)
+        fields[name] = parsed.isoformat()
+    return fields, None
 
 
 def register_shared_discussion_tools(mcp: FastMCP) -> None:
@@ -1576,14 +1599,17 @@ def register_educator_discussion_tools(mcp: FastMCP) -> None:
             course_identifier: Course code or Canvas ID
             title: Discussion topic title
             message: Discussion topic body content
-            delayed_post_at: ISO 8601 datetime to schedule posting
-            lock_at: ISO 8601 datetime to auto-lock the discussion
+            delayed_post_at: When to post, ISO 8601. Without a time zone it is local time; a date alone means 12 AM
+            lock_at: When to auto-lock the discussion; a date alone means 11:59 PM
             require_initial_post: Students must post before seeing others (default: False)
             pinned: Pin this discussion topic (default: False)
         """
         # Backstop for issue 239: never publish our provenance fence markers.
         if contains_fence_markers(message) or contains_fence_markers(title):
             return FENCE_LEAK_ERROR
+        schedule, date_error = _schedule_fields(delayed_post_at, lock_at)
+        if date_error:
+            return date_error
 
         course_id = await get_course_id(course_identifier)
 
@@ -1595,11 +1621,7 @@ def register_educator_discussion_tools(mcp: FastMCP) -> None:
             "pinned": pinned
         }
 
-        if delayed_post_at:
-            data["delayed_post_at"] = delayed_post_at
-
-        if lock_at:
-            data["lock_at"] = lock_at
+        data.update(schedule)
 
         response = await make_canvas_request(
             "post", f"/courses/{course_id}/discussion_topics", data=data
@@ -1659,8 +1681,8 @@ def register_educator_discussion_tools(mcp: FastMCP) -> None:
             published: Publish or unpublish the topic
             pinned: Pin or unpin the topic
             locked: Lock or unlock the topic
-            delayed_post_at: ISO 8601 datetime to schedule posting
-            lock_at: ISO 8601 datetime to auto-lock the discussion
+            delayed_post_at: When to post, ISO 8601. Without a time zone it is local time; a date alone means 12 AM
+            lock_at: When to auto-lock the discussion; a date alone means 11:59 PM
             require_initial_post: Students must post before seeing others
             expect_updated_at: Not supported: Canvas returns no updated_at for
                 discussion topics. Use expect_body_sha256 instead.
@@ -1718,21 +1740,15 @@ def register_educator_discussion_tools(mcp: FastMCP) -> None:
             data["require_initial_post"] = require_initial_post
 
         if delayed_post_at is not None:
-            parsed_delayed = parse_date(delayed_post_at)
+            parsed_delayed = parse_local_date(delayed_post_at)
             if not parsed_delayed:
-                return (
-                    f"Invalid date format for delayed_post_at: '{delayed_post_at}'. "
-                    "Use ISO 8601 format (e.g., '2026-01-26T12:00:00Z')."
-                )
+                return invalid_date_error("delayed_post_at", delayed_post_at)
             data["delayed_post_at"] = parsed_delayed.isoformat()
 
         if lock_at is not None:
-            parsed_lock = parse_date(lock_at)
+            parsed_lock = parse_local_date(lock_at, end_of_day=True)
             if not parsed_lock:
-                return (
-                    f"Invalid date format for lock_at: '{lock_at}'. "
-                    "Use ISO 8601 format (e.g., '2026-02-01T23:59:00Z')."
-                )
+                return invalid_date_error("lock_at", lock_at)
             data["lock_at"] = parsed_lock.isoformat()
 
         if not data and not guard.fragment:
@@ -1842,12 +1858,15 @@ def register_educator_discussion_tools(mcp: FastMCP) -> None:
             course_identifier: Course code or Canvas ID
             title: Announcement title
             message: Announcement body content
-            delayed_post_at: ISO 8601 datetime to schedule posting
-            lock_at: ISO 8601 datetime to auto-lock the announcement
+            delayed_post_at: When to post, ISO 8601. Without a time zone it is local time; a date alone means 12 AM
+            lock_at: When to auto-lock the announcement; a date alone means 11:59 PM
         """
         # Backstop for issue 239: never publish our provenance fence markers.
         if contains_fence_markers(message) or contains_fence_markers(title):
             return FENCE_LEAK_ERROR
+        schedule, date_error = _schedule_fields(delayed_post_at, lock_at)
+        if date_error:
+            return date_error
 
         course_id = await get_course_id(course_identifier)
 
@@ -1878,11 +1897,7 @@ def register_educator_discussion_tools(mcp: FastMCP) -> None:
             "published": True
         }
 
-        if delayed_post_at:
-            data["delayed_post_at"] = delayed_post_at
-
-        if lock_at:
-            data["lock_at"] = lock_at
+        data.update(schedule)
 
         response = await make_canvas_request(
             "post", f"/courses/{course_id}/discussion_topics", data=data

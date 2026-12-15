@@ -101,3 +101,46 @@ def test_parse_date_preserves_explicit_offset():
     dt = dates.parse_date("2026-05-28T18:59:00-0500")
     assert dt is not None
     assert dt.utcoffset() == datetime.timedelta(hours=-5)
+
+
+# ---------------------------------------------------------------------------
+# parse_local_date: dates a person typed, as opposed to dates Canvas returned
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("typed, end_of_day, expected", [
+    # A date alone is the whole day in the configured zone.
+    ("2026-12-18", True, "2026-12-18T23:59:00-08:00"),
+    ("2026-12-18", False, "2026-12-18T00:00:00-08:00"),
+    ("12/18/2026", True, "2026-12-18T23:59:00-08:00"),
+    (" 2026-12-18 ", True, "2026-12-18T23:59:00-08:00"),
+    # A time without a zone is wall-clock time there, winter and summer.
+    ("2026-12-18 17:30:00", True, "2026-12-18T17:30:00-08:00"),
+    ("2026-12-18T17:30:00", True, "2026-12-18T17:30:00-08:00"),
+    ("2026-12-18T17:30", True, "2026-12-18T17:30:00-08:00"),
+    ("2026-07-01T17:30", True, "2026-07-01T17:30:00-07:00"),
+    ("2026-12-18T00:00:00", True, "2026-12-18T00:00:00-08:00"),
+    # An explicit zone always wins.
+    ("2026-12-19T07:59:00Z", True, "2026-12-19T07:59:00+00:00"),
+    ("2026-12-18T23:59:00-05:00", True, "2026-12-18T23:59:00-05:00"),
+    ("2026-12-18T23:59:00+0000", True, "2026-12-18T23:59:00+00:00"),
+])
+def test_parse_local_date_reads_typed_dates_in_the_configured_zone(monkeypatch, typed, end_of_day, expected):
+    _require_zone("America/Los_Angeles")
+    monkeypatch.setenv("TIMEZONE", "America/Los_Angeles")
+    parsed = dates.parse_local_date(typed, end_of_day=end_of_day)
+    assert parsed is not None and parsed.isoformat() == expected
+
+
+@pytest.mark.parametrize("typed", ["", None, "next friday", "2026-13-40", "2026-12-18T25:00", "20261218", "2026-W51-5", "12"])
+def test_parse_local_date_refuses_what_it_cannot_read(typed):
+    assert dates.parse_local_date(typed) is None
+
+
+def test_parse_local_date_is_utc_when_no_zone_is_configured(monkeypatch):
+    monkeypatch.delenv("TIMEZONE", raising=False)
+    assert dates.parse_local_date("2026-12-18T10:00:00").isoformat() == "2026-12-18T10:00:00+00:00"
+
+
+def test_parse_date_still_reads_canvas_values_as_utc(monkeypatch):
+    monkeypatch.setenv("TIMEZONE", "America/Los_Angeles")
+    assert dates.parse_date("2026-12-18 10:00:00").isoformat() == "2026-12-18T10:00:00+00:00"

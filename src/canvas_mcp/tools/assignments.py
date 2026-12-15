@@ -11,7 +11,7 @@ from mcp.types import ToolAnnotations
 
 from ..core.cache import get_course_code, get_course_id
 from ..core.client import fetch_all_paginated_results, make_canvas_request
-from ..core.dates import format_date, parse_date
+from ..core.dates import format_date, invalid_date_error, parse_date, parse_local_date
 from ..core.guarded_edit import BodyGuard, run_guarded_write, validate_guard
 from ..core.raw_dates import assignment_raw_dates, render_raw_dates
 from ..core.tool_results import FULL_CONTENT_TOOL_META
@@ -880,9 +880,9 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
             name: Assignment name/title
             description: HTML description
             submission_types: Comma-separated types (online_text_entry, online_url, online_upload, discussion_topic, none, on_paper, external_tool)
-            due_at: Due date in ISO 8601 format
-            unlock_at: Available date in ISO 8601 format
-            lock_at: Lock date in ISO 8601 format
+            due_at: Due date, ISO 8601. Without a time zone it is local time; a date alone means 11:59 PM
+            unlock_at: Available-from date; a date alone means 12 AM
+            lock_at: Available-until date; a date alone means 11:59 PM
             points_possible: Maximum points
             grading_type: One of: points, letter_grade, pass_fail, percent, not_graded
             published: Whether to publish immediately (default: False)
@@ -931,21 +931,21 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
 
         # Validate and parse date fields
         if due_at:
-            parsed_due = parse_date(due_at)
+            parsed_due = parse_local_date(due_at, end_of_day=True)
             if not parsed_due:
-                return f"Invalid date format for due_at: '{due_at}'. Use ISO 8601 format (e.g., '2026-01-26T23:59:00Z')."
+                return invalid_date_error("due_at", due_at)
             assignment_data["due_at"] = parsed_due.isoformat()
 
         if unlock_at:
-            parsed_unlock = parse_date(unlock_at)
+            parsed_unlock = parse_local_date(unlock_at)
             if not parsed_unlock:
-                return f"Invalid date format for unlock_at: '{unlock_at}'. Use ISO 8601 format (e.g., '2026-01-26T00:00:00Z')."
+                return invalid_date_error("unlock_at", unlock_at)
             assignment_data["unlock_at"] = parsed_unlock.isoformat()
 
         if lock_at:
-            parsed_lock = parse_date(lock_at)
+            parsed_lock = parse_local_date(lock_at, end_of_day=True)
             if not parsed_lock:
-                return f"Invalid date format for lock_at: '{lock_at}'. Use ISO 8601 format (e.g., '2026-02-01T23:59:00Z')."
+                return invalid_date_error("lock_at", lock_at)
             assignment_data["lock_at"] = parsed_lock.isoformat()
 
         if points_possible is not None:
@@ -1002,6 +1002,9 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
 
         if assignment_due:
             result += f"  Due: {format_date(assignment_due)}\n"
+        for key, label in (("unlock_at", "Available from"), ("lock_at", "Until")):
+            if response.get(key):
+                result += f"  {label}: {format_date(response.get(key))}\n"
 
         result += f"  Published: {'Yes' if assignment_published else 'No'}\n"
 
@@ -1052,9 +1055,9 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
             name: New assignment name/title
             description: New HTML description
             submission_types: Comma-separated types (online_text_entry, online_url, online_upload, discussion_topic, none, on_paper, external_tool)
-            due_at: New due date in ISO 8601 format
-            unlock_at: New available date in ISO 8601 format
-            lock_at: New lock date in ISO 8601 format
+            due_at: New due date, ISO 8601. Without a time zone it is local time; a date alone means 11:59 PM
+            unlock_at: New available-from date; a date alone means 12 AM
+            lock_at: New available-until date; a date alone means 11:59 PM
             points_possible: New maximum points
             grading_type: One of: points, letter_grade, pass_fail, percent, not_graded
             published: Whether to publish the assignment
@@ -1106,21 +1109,21 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
 
         # Validate and parse date fields
         if due_at is not None:
-            parsed_due = parse_date(due_at)
+            parsed_due = parse_local_date(due_at, end_of_day=True)
             if not parsed_due:
-                return f"Invalid date format for due_at: '{due_at}'. Use ISO 8601 format (e.g., '2026-01-26T23:59:00Z')."
+                return invalid_date_error("due_at", due_at)
             assignment_data["due_at"] = parsed_due.isoformat()
 
         if unlock_at is not None:
-            parsed_unlock = parse_date(unlock_at)
+            parsed_unlock = parse_local_date(unlock_at)
             if not parsed_unlock:
-                return f"Invalid date format for unlock_at: '{unlock_at}'. Use ISO 8601 format (e.g., '2026-01-26T00:00:00Z')."
+                return invalid_date_error("unlock_at", unlock_at)
             assignment_data["unlock_at"] = parsed_unlock.isoformat()
 
         if lock_at is not None:
-            parsed_lock = parse_date(lock_at)
+            parsed_lock = parse_local_date(lock_at, end_of_day=True)
             if not parsed_lock:
-                return f"Invalid date format for lock_at: '{lock_at}'. Use ISO 8601 format (e.g., '2026-02-01T23:59:00Z')."
+                return invalid_date_error("lock_at", lock_at)
             assignment_data["lock_at"] = parsed_lock.isoformat()
 
         if points_possible is not None:
@@ -1224,6 +1227,9 @@ def register_educator_assignment_tools(mcp: FastMCP) -> None:
 
         if updated_due:
             result += f"  Due: {format_date(updated_due)}\n"
+        for key, label in (("unlock_at", "Available from"), ("lock_at", "Until")):
+            if key in assignment_data and response.get(key):
+                result += f"  {label}: {format_date(response.get(key))}\n"
 
         result += f"  Published: {'Yes' if updated_published else 'No'}\n"
 

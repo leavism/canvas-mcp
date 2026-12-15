@@ -12,7 +12,7 @@ from mcp.types import ToolAnnotations
 
 from ..core.cache import get_course_code, get_course_id
 from ..core.client import fetch_all_paginated_results, make_canvas_request
-from ..core.dates import format_date, parse_date
+from ..core.dates import format_date, invalid_date_error, parse_local_date
 from ..core.untrusted_content import (
     FENCE_LEAK_ERROR,
     contains_fence_markers,
@@ -27,6 +27,25 @@ from ..core.write_confirmation import (
 
 _DELETE_MODULE_GUARD = ConfirmationGuard(nothing_done="Nothing was deleted.")
 _DELETE_MODULE_ITEM_GUARD = ConfirmationGuard(nothing_done="Nothing was deleted.")
+_PUBLISH_MODULE_GUARD = ConfirmationGuard(nothing_done="Nothing was changed.")
+_PREVIEW_ITEMS = 30
+
+
+def _publish_preview(module_id: str | int, changing: list[dict[str, Any]], published: bool) -> str:
+    effect = (
+        "become visible to students (subject to their own dates)" if published
+        else "be hidden from students, published quizzes and assignments included"
+    )
+    lines = [f"{'Publishing' if published else 'Unpublishing'} module {module_id} also makes {len(changing)} item(s) {effect}:"]
+    lines += [
+        f"  - {item.get('type', 'Item')}: {fence_untrusted_inline(item.get('title', ''), 'module item title')}"
+        for item in changing[:_PREVIEW_ITEMS]
+    ]
+    if len(changing) > _PREVIEW_ITEMS:
+        lines.append(f"  - and {len(changing) - _PREVIEW_ITEMS} more")
+    if published:
+        lines.append("  Canvas may notify students about newly published graded work.")
+    return "\n".join(lines)
 
 
 def register_shared_module_tools(mcp: FastMCP) -> None:
@@ -238,7 +257,7 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
             course_identifier: Course code or Canvas ID
             name: Module name
             position: Position in module list (1-indexed)
-            unlock_at: Unlock date/time (ISO 8601)
+            unlock_at: Unlock date/time, ISO 8601. Without a time zone it is local time; a date alone means 12 AM
             require_sequential_progress: Students must complete items in order
             prerequisite_module_ids: Comma-separated module IDs that must be completed first
             published: Whether the module is published (default: True)
@@ -246,6 +265,11 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
         # Backstop for issue 239: never publish our provenance markers.
         if contains_fence_markers(name):
             return FENCE_LEAK_ERROR
+
+        unlock = parse_local_date(unlock_at) if unlock_at else None
+        if unlock_at and unlock is None:
+            # Creating it anyway would open the module to students at once.
+            return invalid_date_error("unlock_at", unlock_at)
 
         course_id = await get_course_id(course_identifier)
 
@@ -258,10 +282,8 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
         if position is not None:
             module_params["module[position]"] = position
 
-        if unlock_at:
-            parsed_date = parse_date(unlock_at)
-            if parsed_date:
-                module_params["module[unlock_at]"] = parsed_date.isoformat()
+        if unlock:
+            module_params["module[unlock_at]"] = unlock.isoformat()
 
         if require_sequential_progress:
             module_params["module[require_sequential_progress]"] = "true"
@@ -317,19 +339,26 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
         unlock_at: str | None = None,
         require_sequential_progress: bool | None = None,
         prerequisite_module_ids: str | None = None,
-        published: bool | None = None
+        published: bool | None = None,
+        confirmation_token: str | None = None
     ) -> str:
         """Update an existing module's settings.
+
+        Publishing or unpublishing a module does the same to every item in it,
+        draft quizzes and assignments included. When that changes any item, the
+        first call returns a preview and a token; show it to the user, then call
+        again with the token. To publish single items, use update_module_item.
 
         Args:
             course_identifier: Course code or Canvas ID
             module_id: Module ID to update
             name: New module name
             position: New position in module list
-            unlock_at: New unlock date/time (ISO 8601), or empty string to remove
+            unlock_at: New unlock date/time (ISO 8601; local time without a zone), or empty string to remove
             require_sequential_progress: Students must complete items in order
             prerequisite_module_ids: Comma-separated prerequisite module IDs, or empty to clear
-            published: Whether the module is published
+            published: Whether the module is published. Canvas applies this to every item in it too
+            confirmation_token: Token from the preview, when one was required
         """
         if id_error := numeric_id_error(module_id=module_id):
             return id_error
@@ -352,9 +381,10 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
             if unlock_at == "":
                 module_params["module[unlock_at]"] = ""
             else:
-                parsed_date = parse_date(unlock_at)
-                if parsed_date:
-                    module_params["module[unlock_at]"] = parsed_date.isoformat()
+                parsed_date = parse_local_date(unlock_at)
+                if parsed_date is None:
+                    return invalid_date_error("unlock_at", unlock_at)
+                module_params["module[unlock_at]"] = parsed_date.isoformat()
 
         if require_sequential_progress is not None:
             module_params["module[require_sequential_progress]"] = str(require_sequential_progress).lower()
@@ -376,6 +406,31 @@ def register_educator_module_tools(mcp: FastMCP) -> None:
 
         # Convert module_params dict to list of tuples and append prereq tuples
         form_data = list(module_params.items()) + prereq_tuples
+
+        if published is not None:
+            # Canvas publishes or unpublishes every item along with the module,
+            # draft quizzes and assignments included, so show which ones change.
+            items = await fetch_all_paginated_results(
+                f"/courses/{course_id}/modules/{module_id}/items", {"per_page": 100}
+            )
+            if not isinstance(items, list):
+                return (
+                    "❌ Could not check which items in the module would change, so nothing was written. Retry."
+                )
+            changing = [i for i in items if isinstance(i, dict) and i.get("published") is not published]
+            if changing:
+                fingerprint = _PUBLISH_MODULE_GUARD.fingerprint(
+                    "update_module", str(course_id), str(module_id), repr(form_data),
+                    *sorted(str(i.get("id")) for i in changing),
+                )
+                if not confirmation_token:
+                    return preview_with_token(
+                        _PUBLISH_MODULE_GUARD, fingerprint, "update_module",
+                        _publish_preview(module_id, changing, published),
+                        action="publish" if published else "unpublish",
+                    )
+                if error := redeem_confirmation(_PUBLISH_MODULE_GUARD, confirmation_token, fingerprint):
+                    return error
 
         response = await make_canvas_request(
             "put",

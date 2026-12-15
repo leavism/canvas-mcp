@@ -24,6 +24,7 @@ from ..core.quiz_question_schema import (
     to_canvas,
     unanswered_brackets,
     unescaped_code_error,
+    visible,
 )
 from ..core.untrusted_content import (
     FENCE_LEAK_ERROR,
@@ -47,6 +48,7 @@ from .quizzes import (
     _submissions_label,
     fetch_quiz,
     missing_quiz_error,
+    write_failure,
 )
 
 _UPDATE_QUESTION_GUARD = ConfirmationGuard(nothing_done="Nothing was changed.")
@@ -202,9 +204,9 @@ def register_educator_quiz_question_tools(mcp: FastMCP) -> None:
                     "❌ Could not check the quiz for the same question, so nothing was created. "
                     "Retry, or pass allow_duplicate=True to skip the check."
                 )
-            text = plain(payload["question_text"])
+            text = visible(payload["question_text"])
             for other in existing:
-                if other.get("question_type") == payload["question_type"] and plain(other.get("question_text")) == text:
+                if other.get("question_type") == payload["question_type"] and visible(other.get("question_text")) == text:
                     return (
                         f"❌ The quiz already has this question (question ID {other.get('id')}). Nothing was "
                         "created. Update that question, or pass allow_duplicate=True."
@@ -214,8 +216,7 @@ def register_educator_quiz_question_tools(mcp: FastMCP) -> None:
             "post", f"/courses/{course_id}/quizzes/{quiz_id}/questions", data={"question": payload}
         )
         if not isinstance(response, dict) or "error" in response:
-            detail = response.get("error") if isinstance(response, dict) else response
-            return f"Error creating question: {format_canvas_error(detail)}"
+            return write_failure("creating question", "the new question", response, {"Quiz ID": quiz_id})
         question_id = response.get("id")
         if not question_id:
             return unconfirmed_write_warning(
@@ -332,8 +333,9 @@ def register_educator_quiz_question_tools(mcp: FastMCP) -> None:
             "put", f"/courses/{course_id}/quizzes/{quiz_id}/questions/{question_id}", data={"question": payload}
         )
         if not isinstance(response, dict) or "error" in response:
-            detail = response.get("error") if isinstance(response, dict) else response
-            return f"Error updating question: {format_canvas_error(detail)}"
+            return write_failure(
+                "updating question", "the question update", response, {"Quiz ID": quiz_id, "Question ID": question_id}
+            )
         stored, warning = await confirm_stored(course_id, quiz_id, question_id, payload, "the question update")
         if warning:
             return warning

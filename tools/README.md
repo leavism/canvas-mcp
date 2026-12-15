@@ -940,7 +940,7 @@ Create a new assignment in a course.
 - `submission_types`: Comma-separated list of allowed types:
   - `online_text_entry`, `online_url`, `online_upload`
   - `discussion_topic`, `none`, `on_paper`, `external_tool`
-- `due_at`: Due date in ISO 8601 format (e.g., "2026-01-26T23:59:00Z")
+- `due_at`: Due date, ISO 8601 (e.g., "2026-01-26T23:59:00-08:00"). In every tool that schedules something, a date without a time zone is local time in the configured `TIMEZONE`, and a date alone ("2026-01-26") means 11:59 PM for due and lock dates and 12 AM for unlock and posting dates. A date that can't be read is refused before anything is written
 - `unlock_at`: When assignment becomes available (ISO 8601)
 - `lock_at`: When assignment locks (ISO 8601)
 - `points_possible`: Maximum points
@@ -1039,7 +1039,7 @@ Create a Classic quiz. **Always unpublished**; publish it with `update_quiz`. No
 **Example:** "Create a practice quiz called Week 5 Review with a 20 minute limit"
 
 #### `update_quiz`
-Change a Classic quiz's settings, or publish/unpublish it. Only the fields you pass change. `time_limit=0` removes the limit, an empty date clears it, and an empty `access_code` removes the code. Students are not notified (`notify_of_update` is always false). Canvas gives quizzes no `updated_at`, so optional `expect_settings_sha256` (from `list_quiz_questions`) refuses the edit if the settings changed since you read them. Verified by reading the quiz back.
+Change a Classic quiz's settings, or publish/unpublish it. Only the fields you pass change. `time_limit=0` removes the limit, an empty date clears it, and an empty `access_code` removes the code. Publishing a graded quiz can send students Canvas's "Assignment Created" notification. Canvas gives quizzes no `updated_at`, so optional `expect_settings_sha256` (from `list_quiz_questions`) refuses the edit if the settings changed since you read them. Verified by reading the quiz back.
 
 Two cases are two-step (preview, then `confirmation_token`): changing a graded quiz to `practice_quiz` or `survey` (Canvas deletes its assignment and every submission and grade in it), and changing `hide_results` or `show_correct_answers` once students may have submitted. Unpublishing a quiz students have submitted is refused, as Canvas refuses it.
 
@@ -1066,7 +1066,7 @@ Add one question to the end of a Classic quiz. `question` is an object whose `qu
 | `essay`, `file_upload` | none |
 | `text_only` | none, and no `points` |
 
-All types also take optional `name`, `correct_feedback`, `incorrect_feedback` and `general_feedback`. `question_text`, `html` and feedback are HTML. Canvas silently removes tags it doesn't know, so unescaped code such as `List<String>` is refused: write `List&lt;String&gt;`. Answer `text` is plain text and needs no escaping. Formula (calculated) questions are not supported.
+All types also take optional `name`, `correct_feedback`, `incorrect_feedback` and `general_feedback`. `question_text`, `html` and feedback are HTML, and so is a quiz's `description`. Canvas silently removes or misreads unescaped code such as `List<String>` or `a<b && c>d`, so every `<` must start a well-formed, closed tag that Canvas keeps: write `List&lt;String&gt;`. Answer `text` is plain text and needs no escaping. Formula (calculated) questions are not supported.
 
 **Parameters:** `course_identifier`, `quiz_id`, `question`, `allow_duplicate` (optional)
 
@@ -2431,6 +2431,9 @@ Update an existing module's settings.
 - `require_sequential_progress` (optional): Sequential progress requirement
 - `prerequisite_module_ids` (optional): New prerequisites, or empty to clear
 - `published` (optional): Published status
+- `confirmation_token` (optional): Token from the preview, when one was required
+
+**Note:** Canvas publishes or unpublishes every item in the module along with it, draft quizzes and assignments included. When that changes any item, the first call is a preview that lists them. Use `update_module_item` to publish single items.
 
 **Example:**
 ```

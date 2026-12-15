@@ -24,8 +24,9 @@ the canvas-lms source):
   still answers GET for a deleted quiz, with nothing marking it deleted
   (checked live 2026-12-14), so only the course's quiz list shows whether a
   quiz still exists.
-- ``notify_of_update`` defaults to true on edit and can notify students about
-  the linked assignment. These tools always send false.
+- Publishing a graded quiz can send students Canvas's "Assignment Created"
+  notification. ``notify_of_update`` is documented, but Canvas's public code
+  drops it, so these tools can't prevent that. Other edits send none there.
 
 No tool here reads quiz submissions or student answers, and the quiz access
 code is never echoed back: results only say whether one is set.
@@ -33,6 +34,7 @@ code is never echoed back: results only say whether one is set.
 
 import hashlib
 import json
+import re
 from typing import Any, Literal
 
 from fastmcp import FastMCP
@@ -40,8 +42,9 @@ from mcp.types import ToolAnnotations
 
 from ..core.cache import get_course_code, resolve_numeric_course_id
 from ..core.client import fetch_all_paginated_results, make_canvas_request
-from ..core.dates import format_date, parse_date
+from ..core.dates import format_date, parse_date, parse_local_date
 from ..core.html import strip_html_tags
+from ..core.quiz_question_schema import html_problem, visible
 from ..core.untrusted_content import (
     FENCE_LEAK_ERROR,
     contains_fence_markers,
@@ -56,6 +59,7 @@ from ..core.write_confirmation import (
     redeem_confirmation,
     unconfirmed_write_warning,
 )
+from ..core.write_outcome import NO_WRITE_STATUSES, RequestFailure, WriteOutcome
 
 _DELETE_QUIZ_GUARD = ConfirmationGuard(nothing_done="Nothing was deleted.")
 _UPDATE_QUIZ_GUARD = ConfirmationGuard(nothing_done="Nothing was changed.")
@@ -101,6 +105,41 @@ def _secret_free_value(field: str, value: Any) -> str:
     if value is None:
         return "none"
     return str(value)
+
+
+def _rejection_reason(error: str, secrets: tuple[str | None, ...]) -> str | None:
+    """Canvas's own explanation of a refused write, fenced and without secrets."""
+    match = re.match(r"HTTP error: (?:400|409|422), (?:Details|Text): (.*)", error, re.DOTALL)
+    if not match:
+        return None
+    reason = match.group(1)
+    for secret in filter(None, secrets):
+        for form in {secret, repr(secret)[1:-1], json.dumps(secret)[1:-1]}:
+            reason = reason.replace(form, "[access code]")
+    return fence_untrusted_inline(" ".join(reason.split())[:300], "Canvas error")
+
+
+def write_failure(
+    action: str, what: str, response: Any, facts: dict[str, Any], secrets: tuple[str | None, ...] = ()
+) -> str:
+    """Report a failed write: refused with Canvas's reason, or possibly saved.
+
+    A timeout or a 5xx doesn't show that nothing happened, and repeating a
+    create after one can make a duplicate.
+    """
+    error = str(response.get("error")) if isinstance(response, dict) else "unexpected response from Canvas"
+    status = re.match(r"HTTP error: (\d{3})(?!\d)", error)
+    if isinstance(response, RequestFailure):
+        refused = response.outcome is not WriteOutcome.MAY_HAVE_WRITTEN
+    else:
+        refused = bool(status and int(status.group(1)) in NO_WRITE_STATUSES)
+    if refused:
+        reason = _rejection_reason(error, secrets)
+        return f"Error {action}: {format_canvas_error(error)}" + (f"\n  Reason: {reason}" if reason else "")
+    return unconfirmed_write_warning(
+        what, {**facts, "Reason": status.group(0) if status else "no usable answer from Canvas"},
+        "It may have been saved. Read the quiz or its list again before you retry.",
+    )
 
 
 def _has_submissions(quiz: dict[str, Any]) -> bool | None:
@@ -196,6 +235,9 @@ def _quiz_settings(
         if error:
             return {}, error
 
+    if description and (problem := html_problem(description)):
+        return {}, f"❌ description {problem} Nothing was written."
+
     fields: dict[str, Any] = {}
     if title is not None:
         fields["title"] = title
@@ -250,11 +292,12 @@ def _quiz_settings(
         if date_value == "" and not creating:
             fields[date_field] = None
             continue
-        parsed = parse_date(date_value)
+        parsed = parse_local_date(date_value, end_of_day=date_field != "unlock_at")
         if parsed is None:
             return {}, (
-                f"❌ Invalid date for {date_field}: use ISO 8601, e.g. '2026-12-20T23:59:00Z'"
-                f"{' or an empty string to clear it' if not creating else ''}. Nothing was written."
+                f"❌ Invalid date for {date_field}: use ISO 8601, e.g. '2026-12-20T23:59:00-08:00', or "
+                f"'2026-12-20' for the whole day{', or an empty string to clear it' if not creating else ''}. "
+                "Nothing was written."
             )
         fields[date_field] = parsed.isoformat()
     if access_code is not None:
@@ -274,8 +317,8 @@ def _same(field: str, sent: Any, got: Any) -> bool:
         return (sent or None) == (got or None)
     if field in ("title", "description"):
         if field == "description":
-            # Canvas sanitizes HTML on save, so compare the text content.
-            return " ".join(strip_html_tags(sent or "").split()) == " ".join(strip_html_tags(got or "").split())
+            # Canvas rewrites HTML on save, so compare what a reader sees.
+            return visible(sent) == visible(got)
         return (sent or "").strip() == (got or "").strip()
     if field == "assignment_group_id" and sent is not None and got is not None:
         return str(sent) == str(got)
@@ -324,6 +367,8 @@ def _quiz_summary(quiz: dict[str, Any]) -> list[str]:
         f"  Questions: {quiz.get('question_count', 'unknown')}",
         f"  Points: {points if points is not None else 'unknown'}",
         f"  Due: {format_date(quiz.get('due_at'))}",
+        *(f"  {label}: {format_date(quiz[key])}" for key, label in (
+            ("unlock_at", "Available from"), ("lock_at", "Until")) if quiz.get(key)),
         f"  Access code: {_access_code_label(quiz)}",
     ]
 
@@ -532,6 +577,8 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         Not idempotent: a repeat makes a second quiz, so by default this refuses
         a title the course already uses. Add questions with the question tools.
         The access code is never shown back; results only say whether one is set.
+        A date without a time zone is in the course's local time, and a date
+        alone means 11:59 PM (12 AM for unlock_at).
 
         Args:
             course_identifier: Course code or Canvas ID
@@ -590,8 +637,9 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         fields["published"] = False
         response = await make_canvas_request("post", f"/courses/{course_id}/quizzes", data={"quiz": fields})
         if not isinstance(response, dict) or "error" in response:
-            detail = response.get("error") if isinstance(response, dict) else response
-            return f"Error creating quiz: {format_canvas_error(detail)}"
+            return write_failure(
+                "creating quiz", "the new quiz", response, {"Course": course_id}, secrets=(access_code,)
+            )
         quiz_id = response.get("id")
         if not quiz_id:
             return unconfirmed_write_warning(
@@ -656,8 +704,9 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         then confirm with the token): changing a graded quiz to practice_quiz or
         survey (Canvas deletes its gradebook column and submissions), and
         changing hide_results or show_correct_answers after students have
-        submitted. Students are not notified of the edit. The access code is
-        never shown back.
+        submitted. Publishing a graded quiz can notify students. The access code
+        is never shown back. A date without a time zone is in the course's local
+        time, and a date alone means 11:59 PM (12 AM for unlock_at).
 
         Args:
             course_identifier: Course code or Canvas ID
@@ -763,11 +812,13 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
 
         response = await make_canvas_request(
             "put", f"/courses/{course_id}/quizzes/{quiz_id}",
-            data={"quiz": fields, "notify_of_update": False},
+            data={"quiz": fields},
         )
         if not isinstance(response, dict) or "error" in response:
-            detail = response.get("error") if isinstance(response, dict) else response
-            return f"Error updating quiz: {format_canvas_error(detail)}"
+            return write_failure(
+                "updating quiz", "the quiz update", response, {"Course": course_display, "Quiz ID": quiz_id},
+                secrets=(access_code, current.get("access_code")),
+            )
 
         stored = await fetch_quiz(course_id, quiz_id)
         if isinstance(stored, str):
@@ -795,6 +846,8 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         ]
         if published is True and not current.get("published"):
             lines.append("  Students can now see the quiz (subject to its availability dates).")
+            if stored.get("quiz_type") in GRADED_QUIZ_TYPES:
+                lines.append("  Canvas may also send them its 'Assignment Created' notification.")
         lines.append(f"  settings_sha256: {_settings_sha256(stored)}")
         if stored.get("html_url"):
             lines.append(f"  URL: {stored['html_url']}")

@@ -11,10 +11,13 @@ following conventions:
   so models surface a wall-clock time the user recognizes. Output remains
   ISO 8601 (e.g. ``2026-05-28T18:59:59-05:00``) so downstream parsers that
   use ``fromisoformat`` continue to work.
-- Dates without timezone information are assumed to be in UTC
+- Dates from Canvas without timezone information are assumed to be in UTC
+- Dates a person types go through ``parse_local_date``: without a zone they are
+  wall-clock time in the configured TIMEZONE, the zone the output uses
 """
 
 import datetime
+import re
 import sys
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -102,6 +105,54 @@ def parse_date(date_str: str | None) -> datetime.datetime | None:
     # If all parsing attempts fail, return None
     print(f"Warning: Could not parse date string: {date_str}", file=sys.stderr)
     return None
+
+
+_DATE_ONLY = ("%Y-%m-%d", "%m/%d/%Y")
+_US_DATE_TIME = ("%m/%d/%Y %H:%M:%S", "%m/%d/%Y %H:%M")
+_ISO_DATE_TIME = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
+
+
+def parse_local_date(value: str | None, *, end_of_day: bool = False) -> datetime.datetime | None:
+    """Parse a date a person typed, to send to Canvas.
+
+    An explicit zone is kept. Without one, the value is wall-clock time in the
+    configured ``TIMEZONE``; ``parse_date`` would read it as UTC, which turns
+    "due 2026-12-18" into Dec 17, 4 PM in Los Angeles. A date alone means the
+    end of that day (11:59 PM) for a deadline and its start otherwise.
+
+    Returns None when the value can't be read; callers must refuse it.
+    """
+    text = (value or "").strip()
+    for fmt in _DATE_ONLY:
+        try:
+            day = datetime.datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+        time = datetime.time(23, 59) if end_of_day else datetime.time(0, 0)
+        return datetime.datetime.combine(day.date(), time, tzinfo=_output_tz())
+
+    parsed: datetime.datetime | None = None
+    if _ISO_DATE_TIME.match(text):
+        try:
+            parsed = datetime.datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    for fmt in _US_DATE_TIME:
+        if parsed is None:
+            try:
+                parsed = datetime.datetime.strptime(text, fmt)
+            except ValueError:
+                continue
+    if parsed is not None and parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=_output_tz())
+    return parsed
+
+
+def invalid_date_error(field: str, value: str) -> str:
+    return (
+        f"Invalid date format for {field}: '{value}'. Use ISO 8601 (e.g. '2026-01-26T23:59:00-08:00', or "
+        "'2026-01-26' for the whole day). Nothing was written."
+    )
 
 
 def format_date(date_str: str | None) -> str:

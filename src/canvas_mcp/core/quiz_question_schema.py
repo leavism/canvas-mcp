@@ -23,10 +23,11 @@ Facts from the canvas-lms source (read 2026-12-14) that shape the mapping:
 import re
 from collections import Counter
 from typing import Annotated, Any, Literal
+from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .html import iter_html_tags, strip_html_tags
+from .html import iter_html_tags, strip_html_tags, unescape_html
 
 MAX_TEXT_CHARS = 16_384
 MAX_FEEDBACK_CHARS = 5_120
@@ -43,17 +44,30 @@ HTML_FIELDS = frozenset({
     "general_feedback", "true_feedback", "false_feedback",
 })
 
-# Tags an instructor plausibly means as markup. Anything else in an HTML field
-# is most likely unescaped code (List<String>, #include <vector>), which Canvas
-# would drop without saying so.
+# The elements Canvas keeps (canvas_sanitize.rb in canvas-lms, read 2026-12-14).
+# It drops any other tag without saying so, code like List<String> included.
 KNOWN_TAGS = frozenset("""
-a abbr address article aside audio b bdo big blockquote br caption cite code col colgroup dd del
-details dfn div dl dt em figcaption figure font footer h1 h2 h3 h4 h5 h6 header hr i iframe img ins
-kbd li mark nav ol p picture pre q rp rt ruby s samp section small source span strike strong sub
-summary sup table tbody td tfoot th thead time tr track tt u ul var video wbr
-math annotation semantics mi mn mo ms mspace mtext mrow mfrac msqrt mroot mstyle mpadded mphantom
-mfenced menclose msub msup msubsup munder mover munderover mtable mtr mtd
+a abbr acronym address annotation annotation-xml area article aside audio b bdo big blockquote br
+caption cite code col colgroup dd del details dfn div dl dt em embed figcaption figure font footer
+h1 h2 h3 h4 h5 h6 header hr i iframe img ins kbd legend li maction maligngroup malignmark map mark
+math menclose merror mfenced mfrac mglyph mi mlabeledtr mlongdiv mmultiscripts mn mo mover mpadded
+mphantom mprescripts mroot mrow ms mscarries mscarry msgroup msline mspace msqrt msrow mstack
+mstyle msub msubsup msup mtable mtd mtext mtr munder munderover nav none object ol p param picture
+pre q rp rt ruby samp section semantics small source span strike strong sub summary sup table
+tbody td tfoot th thead time tr track tt u ul var video
 """.split())
+_VOID_TAGS = frozenset("area br col embed hr img param source track".split())
+_VALUELESS = (
+    "allowfullscreen|async|autoplay|controls|default|defer|disabled|download|hidden|ismap|loop|muted|nowrap|"
+    "noshade|open|playsinline|reversed|webkitallowfullscreen|mozallowfullscreen"
+)
+_WELL_FORMED = re.compile(
+    rf"""(?:\s++(?:[A-Za-z_][\w:.-]*+\s*+=\s*+(?:"[^"]*+"|'[^']*+'|[^\s"'=<>`]++)|(?:{_VALUELESS})(?=[\s/]|$)))*+\s*+/?\s*+""",
+    re.IGNORECASE,
+)
+_LINKED = {"a": "href", "audio": "src", "embed": "src", "iframe": "src", "img": "src", "object": "data",
+           "source": "src", "video": "src"}
+_CANVAS_PATHS = re.compile(r"^/(?:accounts|courses|equation_images|files|groups|media_\w+|users)(?:/|$)")
 
 
 def _drop_titles(schema: Any) -> None:
@@ -290,18 +304,72 @@ def strings(value: Any, field: str = "") -> list[tuple[str, str]]:
     return []
 
 
-def unescaped_code_error(question: AnyQuestion) -> str | None:
-    """Refuse HTML whose tags Canvas would silently drop."""
-    for field, text in strings(question.model_dump()):
-        if field not in HTML_FIELDS:
+def html_problem(html: str) -> str | None:
+    """Why Canvas would not show this HTML as written, or None.
+
+    Strict on purpose: every "<" must start a well-formed tag Canvas keeps.
+    ``if (a<b && c>d)`` parses as a <b> tag, so checking tag names alone lets
+    code through that Canvas then swallows.
+    """
+    escape = "which Canvas would remove or misread. If it is code or text, write &lt; and &gt; instead of < and >."
+    cursor = 0
+    unclosed: Counter[str] = Counter()
+    for tag in iter_html_tags(html):
+        if "<" in html[cursor:tag.start]:
+            return f"contains a < that is not part of a tag, {escape}"
+        cursor = tag.end
+        shown = f"<{tag.name}>" if tag.name else "a comment or declaration"
+        if tag.name not in KNOWN_TAGS:
+            return f"contains {shown}, {escape}"
+        if tag.closing:
+            unclosed[tag.name] -= unclosed[tag.name] > 0
             continue
-        unknown = sorted({t.name for t in iter_html_tags(text) if t.name and t.name not in KNOWN_TAGS})
-        if unknown:
-            return (
-                f"❌ {field} contains <{unknown[0]}>, which Canvas would remove. If it is code, write "
-                "&lt; and &gt; instead of < and >. Nothing was written."
-            )
+        attributes = html[tag.name_end:tag.end - 1]
+        if not _WELL_FORMED.fullmatch(attributes):
+            return f"contains {shown} with text inside the tag, {escape}"
+        if tag.name in _VOID_TAGS or attributes.rstrip().endswith("/"):
+            continue
+        unclosed[tag.name] += 1
+    if "<" in html[cursor:]:
+        return f"contains a < that is not part of a tag, {escape}"
+    for name, count in unclosed.items():
+        if count > 0:
+            # HTML allows an unclosed <p>, but it can't be told from List<P>.
+            return f"contains <{name}> without </{name}>. Close it, or if it is code write &lt; and &gt;."
     return None
+
+
+def unescaped_code_error(question: AnyQuestion) -> str | None:
+    """Refuse HTML that Canvas would silently change."""
+    for field, text in strings(question.model_dump()):
+        if field in HTML_FIELDS and (problem := html_problem(text)):
+            return f"❌ {field} {problem} Nothing was written."
+    return None
+
+
+def _link_key(url: str) -> str:
+    """A URL without what Canvas adds: its own host, file verifiers, other file views."""
+    parts = urlsplit(unquote(unescape_html(url)).strip())
+    if file_id := re.search(r"/files/(\d+)", parts.path):
+        return f"file:{file_id.group(1)}"
+    if _CANVAS_PATHS.match(parts.path):
+        return parts.path
+    return f"{parts.netloc.lower()}{parts.path}" + (f"?{parts.query}" if parts.query else "")
+
+
+def visible(html: Any) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """What a reader gets from HTML: its text, and its links, images and embeds in order."""
+    text = str(html or "")
+    links = []
+    for tag in iter_html_tags(text):
+        attribute = _LINKED.get(tag.name)
+        if tag.closing or attribute is None:
+            continue
+        if attribute in tag.attributes:
+            links.append((tag.name, _link_key(tag.attributes[attribute].value)))
+        elif tag.name in ("img", "iframe", "embed"):
+            links.append((tag.name, ""))  # its source was removed
+    return plain(text), tuple(links)
 
 
 def plain(html: Any) -> str:
@@ -325,7 +393,8 @@ def _content(answer: dict[str, Any]) -> tuple[Any, ...]:
     if "left" in answer or "right" in answer:
         return ("match", answer.get("left") or "", answer.get("right") or "")
     html = answer.get("html")
-    return (answer.get("blank_id") or "", plain(html) if html else (answer.get("text") or "").strip())
+    shown = visible(html) if html else ((answer.get("text") or "").strip(), ())
+    return (answer.get("blank_id") or "", *shown)
 
 
 def _stored_form(sent: dict[str, Any]) -> dict[str, Any]:
@@ -393,8 +462,14 @@ def to_canvas(question: AnyQuestion, current: dict[str, Any] | None = None) -> t
     for fields, feedback, row_id in rows:
         if row_id is None:
             content = _content(_stored_form(fields))
-            row_id = next((i for i, a in free.items() if _content(a) == content), None)
-            if row_id is not None:
+            same = [i for i, a in free.items() if _content(a) == content]
+            if len(same) > 1:
+                return {}, (
+                    f"❌ The stored answers {', '.join(map(str, same))} look the same apart from formatting, so "
+                    "it isn't clear which is which. Pass each answer's id. Nothing was written."
+                )
+            if same:
+                row_id = same[0]
                 del free[row_id]
         old = by_id.get(row_id, {}) if row_id is not None else {}
         answer = dict(fields)
@@ -435,8 +510,9 @@ def to_canvas(question: AnyQuestion, current: dict[str, Any] | None = None) -> t
     return payload, None
 
 
-def _feedback(record: dict[str, Any], key: str) -> str:
-    return plain(record.get(f"{key}_html")) or (record.get(key) or "").strip()
+def _feedback(record: dict[str, Any], key: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    text, links = visible(record.get(f"{key}_html"))
+    return (text, links) if text or links else ((record.get(key) or "").strip(), ())
 
 
 def stored_view(question: dict[str, Any]) -> dict[str, Any]:
@@ -445,7 +521,7 @@ def stored_view(question: dict[str, Any]) -> dict[str, Any]:
     matching = question.get("question_type") == "matching_question"
     return {
         "question_type": question.get("question_type"),
-        "question_text": plain(question.get("question_text")),
+        "question_text": visible(question.get("question_text")),
         "name": (question.get("question_name") or "").strip() or "Question",
         "points": float(question.get("points_possible") or 0),
         "correct_feedback": _feedback(question, "correct_comments"),

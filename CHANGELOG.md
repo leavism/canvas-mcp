@@ -11,8 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Classic Quizzes authoring tools (educator), on the leavism fork.** `list_quiz_questions` and `get_quiz_question` read a quiz's questions and answers; `create_quiz` (always unpublished, refuses duplicate titles), `update_quiz` (settings and publish/unpublish) and `delete_quiz_with_confirmation` (two-step) write. Graded-to-ungraded type changes and result-visibility changes after submissions need a preview and token. Every write is read back before it is reported as done. The access code is never shown back, and no tool reads submissions or student answers. `create_quiz_question`, `update_quiz_question` and `delete_quiz_question_with_confirmation` author 11 question types through strict per-type schemas; updates send the whole question and keep answer IDs, and need a regrade choice and token after submissions.
 
+### Changed
+
+- **`update_module` previews before it publishes or unpublishes items.** Canvas applies a module's `published` to every item in it, so publishing a module made its draft quizzes and assignments visible with no warning. When any item would change, the first call now lists them and returns a confirmation token.
+
 ### Fixed
 
+- **Dates without a time zone are local time, not UTC.** With `TIMEZONE=America/Los_Angeles`, "due 2026-12-18" was saved as Dec 17, 4 PM. The assignment, discussion, announcement, module and Classic quiz tools now read such dates in `TIMEZONE`; a date alone means 11:59 PM for due and lock dates and 12 AM for unlock and posting dates.
+- **A schedule that can't be read is refused.** `create_module` and `update_module` ignored it, so a module opened at once; `create_announcement` and `create_discussion_topic` sent it to Canvas unchecked.
+- Classic quiz tools: code that parses as real HTML (`a<b && c>d`, `List<I>`) is refused instead of losing text; image-only answers keep their own IDs when reordered; a lost image, link or embed is no longer reported as verified; a refused write shows Canvas's reason, and a timeout says the change may have been saved; `update_quiz` says that publishing a graded quiz can notify students.
 - A successful Canvas reply with no body (HTTP 204, e.g. deleting a quiz question) is no longer reported as an error.
 
 ## [1.19.0]

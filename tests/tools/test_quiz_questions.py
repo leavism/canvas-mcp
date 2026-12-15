@@ -314,7 +314,7 @@ async def test_tags_canvas_would_drop_are_refused(call, canvas, changes):
 
 @pytest.mark.asyncio
 async def test_escaped_code_and_comparisons_are_accepted(call, canvas):
-    text = "<p>For List&lt;String&gt; when i < 3 and arr[0] > 1?</p>"
+    text = "<p>For List&lt;String&gt; when i &lt; 3 and arr[0] > 1?</p>"
     assert "✅" in await call("create_quiz_question", question={**MC, "question_text": text})
 
 
@@ -494,3 +494,121 @@ async def test_empty_204_reply_is_success_not_an_error():
         with patch.object(client_module, "_get_http_client", return_value=http), \
              patch.dict("os.environ", {"CANVAS_API_TOKEN": "t", "CANVAS_API_URL": "https://canvas.example/api/v1"}):
             assert await client_module.make_canvas_request("delete", "/courses/1/quizzes/2/questions/3") == {}
+
+
+# ---------------------------------------------------------------------------
+# Code that looks like real HTML, and answers told apart only by an image
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("html", [
+    "<p>What does if (a<b && c>d) print?</p>",
+    "<p>A List<I> value</p>",
+    "<p>Map<P, V> m</p>",
+    "<p>List<P> items</p>",
+    "<p>if (a<b) return;</p>",
+    "<p>cout<<a<<b>>c</p>",
+    "<p>i < 3</p>",
+    "<p>a <b and c> d</p>",
+    "<p>Comment: <!-- hidden --> shown</p>",
+    "<!DOCTYPE html><p>x</p>",
+    "<p><?php echo 1 ?></p>",
+    "<p>vector<a> v</p>",
+    "<p>x<s>gone</s></p>",
+    "<p>one<p>two",
+])
+def test_code_canvas_would_swallow_is_refused(html):
+    from canvas_mcp.core.quiz_question_schema import unescaped_code_error
+
+    assert unescaped_code_error(q(**{**MC, "question_text": html})) is not None
+
+
+@pytest.mark.parametrize("html", [
+    "<p>H<sub>2</sub>O and x<sup>2</sup><br>next<br/></p>",
+    "<p>if (a &lt; b &amp;&amp; c &gt; d) and a > 3</p>",
+    "<ul><li>a</li><li>b</li></ul>",
+    '<p><img src="/courses/1/files/5/preview" alt="if a < b > c" width=20> text</p>',
+    '<iframe src="https://example.com/v" allowfullscreen></iframe>',
+    '<pre><code class="java">List&lt;String&gt; x;</code></pre>',
+    '<math><mi>x</mi><mo>&lt;</mo><mn>3</mn><mspace width="1em"/></math>',
+    '<table><tbody><tr><td style="color: red">1</td></tr></tbody></table>',
+    "plain text",
+])
+def test_real_html_is_accepted(html):
+    from canvas_mcp.core.quiz_question_schema import unescaped_code_error
+
+    assert unescaped_code_error(q(**{**MC, "question_text": html})) is None
+
+
+def _images(*specs):
+    return {**MC, "answers": [{"html": f'<img src="{src}">', "correct": ok, **extra} for src, ok, extra in specs]}
+
+
+@pytest.mark.asyncio
+async def test_reordered_image_answers_keep_their_own_ids(call, canvas):
+    await call("create_quiz_question", question=_images(("a.png", True, {}), ("b.png", False, {})))
+    ids = {re.search(r'src="(.*?)"', a["html"]).group(1): a["id"] for a in canvas.questions[101]["answers"]}
+    result = await call("update_quiz_question", question_id=101,
+                        question=_images(("b.png", False, {}), ("a.png", True, {})))
+    assert "✅" in result
+    after = {re.search(r'src="(.*?)"', a["html"]).group(1): a["id"] for a in canvas.questions[101]["answers"]}
+    assert after == ids
+
+
+@pytest.mark.asyncio
+async def test_look_alike_answers_need_explicit_ids(call, canvas):
+    styled = {**MC, "answers": [{"html": "<b>x</b>", "correct": True}, {"html": "<i>x</i>", "correct": False}]}
+    assert "✅" in await call("create_quiz_question", question=styled)
+    first_id, second_id = (a["id"] for a in canvas.questions[101]["answers"])
+    refused = await call("update_quiz_question", question_id=101, question={**styled, "points": 3})
+    assert "look the same" in refused and len(canvas.writes()) == 1
+    with_ids = {**styled, "points": 3, "answers": [
+        {"html": "<i>x</i>", "correct": False, "id": second_id}, {"html": "<b>x</b>", "correct": True, "id": first_id}]}
+    assert "✅" in await call("update_quiz_question", question_id=101, question=with_ids)
+    assert [a["id"] for a in canvas.questions[101]["answers"]] == [second_id, first_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored, confirmed", [
+    ('<p>See <img src="https://canvas.example/courses/1/files/5/preview?verifier=abc" loading="lazy"> '
+     '<a href="https://ex.com/a?x=1&amp;y=2" target="_blank">here</a></p>', True),
+    ('<p>See <img> <a href="https://ex.com/a?x=1&amp;y=2">here</a></p>', False),
+    ('<p>See <img src="/courses/1/files/5/preview"> <a>here</a></p>', False),
+    ('<p>See <img src="/courses/1/files/6/preview"> <a href="https://ex.com/a?x=1&amp;y=2">here</a></p>', False),
+])
+async def test_lost_images_and_links_are_not_called_verified(call, canvas, stored, confirmed):
+    canvas.mangle = {"question_text": stored}
+    text = '<p>See <img src="/courses/1/files/5/preview"> <a href="https://ex.com/a?x=1&amp;y=2">here</a></p>'
+    result = await call("create_quiz_question", question={**MC, "question_text": text})
+    assert ("✅" in result) is confirmed
+    assert ("Could not confirm" in result) is not confirmed
+
+
+@pytest.mark.asyncio
+async def test_two_image_only_questions_are_not_duplicates(call, canvas):
+    for name in ("a.png", "b.png"):
+        assert "✅" in await call("create_quiz_question", question={**MC, "question_text": f'<img src="{name}">'})
+
+
+@pytest.mark.asyncio
+async def test_rejections_give_the_reason_and_timeouts_say_maybe_saved(call, canvas):
+    from canvas_mcp.core.write_outcome import RequestFailure, WriteOutcome
+
+    original = canvas.request
+
+    def failing(error):
+        async def request(method, endpoint, **kwargs):
+            return error if method == "post" else await original(method, endpoint, **kwargs)
+        return request
+
+    from canvas_mcp.tools import quiz_questions as mod
+
+    rejected = RequestFailure("HTTP error: 422, Details: {'errors': 'points too high'}", WriteOutcome.REJECTED)
+    with patch.object(mod, "make_canvas_request", side_effect=failing(rejected)):
+        result = await call("create_quiz_question", question=MC)
+    assert result.startswith("Error creating question: HTTP error: 422") and "points too high" in result
+    assert "UNTRUSTED CANVAS CONTENT" in result
+
+    timeout = RequestFailure("Request failed: timed out", WriteOutcome.MAY_HAVE_WRITTEN)
+    with patch.object(mod, "make_canvas_request", side_effect=failing(timeout)):
+        result = await call("create_quiz_question", question=MC)
+    assert "may have been saved" in result and "Error creating" not in result

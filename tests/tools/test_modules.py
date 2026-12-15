@@ -264,11 +264,60 @@ class TestUpdateModule:
             "published": True
         }
 
+        mock_canvas_api['fetch_all_paginated_results'].return_value = [
+            {"id": 1, "type": "Page", "title": "Already live", "published": True}
+        ]
+
         update_module = get_tool_function('update_module')
         result = await update_module("60366", 12345, published=True)
 
         assert "successfully" in result
         assert "Published: Yes" in result
+
+    @staticmethod
+    def _writes(api) -> list:
+        return [c for c in api['make_canvas_request'].call_args_list if c.args[0] != "get"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("published, word", [(True, "visible to students"), (False, "hidden from students")])
+    async def test_publishing_previews_the_items_it_would_change(self, mock_canvas_api, published, word):
+        """Canvas publishes or unpublishes every item along with the module."""
+        import re
+
+        items = [
+            {"id": 1, "type": "Quiz", "title": "Draft final exam", "published": not published},
+            {"id": 2, "type": "Page", "title": "Unchanged page", "published": published},
+        ]
+        mock_canvas_api['fetch_all_paginated_results'].return_value = items
+        mock_canvas_api['make_canvas_request'].return_value = {"id": 12345, "name": "M", "position": 1, "published": published}
+        update_module = get_tool_function('update_module')
+
+        preview = await update_module("60366", 12345, published=published)
+        assert "Draft final exam" in preview and "Unchanged page" not in preview
+        assert word in preview and "UNTRUSTED CANVAS CONTENT" in preview
+        assert self._writes(mock_canvas_api) == []
+        token = re.search(r"Confirmation token: (\S+)", preview).group(1)
+
+        # Another draft added since the preview voids the token.
+        items.append({"id": 3, "type": "Assignment", "title": "New draft", "published": not published})
+        stale = await update_module("60366", 12345, published=published, confirmation_token=token)
+        assert "❌" in stale and self._writes(mock_canvas_api) == []
+
+        token = re.search(r"Confirmation token: (\S+)", await update_module("60366", 12345, published=published)).group(1)
+        done = await update_module("60366", 12345, published=published, confirmation_token=token)
+        assert "successfully" in done and len(self._writes(mock_canvas_api)) == 1
+
+    @pytest.mark.asyncio
+    async def test_publishing_stops_when_items_cannot_be_checked(self, mock_canvas_api):
+        mock_canvas_api['fetch_all_paginated_results'].return_value = {"error": "HTTP error: 500"}
+        result = await get_tool_function('update_module')("60366", 12345, published=True)
+        assert "Could not check" in result and self._writes(mock_canvas_api) == []
+
+    @pytest.mark.asyncio
+    async def test_other_updates_do_not_list_items(self, mock_canvas_api):
+        mock_canvas_api['make_canvas_request'].return_value = {"id": 12345, "name": "N", "position": 1, "published": True}
+        assert "successfully" in await get_tool_function('update_module')("60366", 12345, name="N")
+        mock_canvas_api['fetch_all_paginated_results'].assert_not_called()
 
 
 class TestDeleteModule:

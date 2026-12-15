@@ -3777,12 +3777,19 @@
           "type": "boolean",
           "required": false,
           "description": "Whether the module is published"
+        },
+        {
+          "name": "confirmation_token",
+          "type": "string",
+          "required": false,
+          "description": "Token from the preview, when publishing or unpublishing would change items in the module"
         }
       ],
       "returns": "Updated module details confirming the changes",
       "examples": [
         "Rename module 12 to 'Week 5: Databases' and publish it"
-      ]
+      ],
+      "notes": "Canvas publishes or unpublishes every item along with the module. When that changes any item, the first call is a preview with a token."
     },
     {
       "name": "update_module_item",

@@ -325,13 +325,12 @@ async def test_access_code_absent_from_update_preview(tools, canvas):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_update_quiz_sends_only_given_fields_and_never_notifies(tools, canvas):
+async def test_update_quiz_sends_only_given_fields(tools, canvas):
     result = await tools["update_quiz"](COURSE, 501, title="Week 5 Review (v2)", time_limit=0, due_at="")
     put = [r for r in canvas.requests if r[0] == "put"]
     assert len(put) == 1
     assert put[0][2] == {
         "quiz": {"title": "Week 5 Review (v2)", "time_limit": None, "due_at": None},
-        "notify_of_update": False,
     }
     assert "✅" in result and "Verified" in result
 
@@ -599,3 +598,60 @@ async def test_access_code_readback_uses_has_access_code_when_code_is_hidden(too
         lost = await tools["update_quiz"](COURSE, 501, access_code="")
     assert "✅" in set_result and SECRET not in set_result
     assert "Could not confirm" in lost and "access_code" in lost
+
+
+# ---------------------------------------------------------------------------
+# Fixes from the 2026-12-14 review
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quiz_type, notifies", [("assignment", True), ("graded_survey", True), ("practice_quiz", False)])
+async def test_publishing_a_graded_quiz_says_students_may_be_notified(tools, canvas, quiz_type, notifies):
+    canvas.quizzes[501]["quiz_type"] = quiz_type
+    published = await tools["update_quiz"](COURSE, 501, published=True)
+    assert ("notif" in published) is notifies
+    assert "notif" not in await tools["update_quiz"](COURSE, 501, title="Renamed")
+
+
+@pytest.mark.asyncio
+async def test_results_show_every_date_that_is_set(tools, canvas):
+    result = await tools["update_quiz"](COURSE, 501, unlock_at="2026-12-10T08:00:00Z", lock_at="2026-12-20T08:00:00Z")
+    assert "Available from: 2026-12-10T08:00:00Z" in result and "Until: 2026-12-20T08:00:00Z" in result
+
+
+@pytest.mark.asyncio
+async def test_description_with_unescaped_code_is_refused(tools, canvas):
+    for call in (tools["create_quiz"](COURSE, "New", description="<p>Use List<String></p>"),
+                 tools["update_quiz"](COURSE, 501, description="<p>if (a<b && c>d)</p>")):
+        assert "description" in await call
+    assert canvas.writes() == []
+
+
+@pytest.mark.asyncio
+async def test_description_that_lost_its_image_is_not_verified(tools, canvas):
+    canvas.ignore_fields = {"description"}
+    result = await tools["update_quiz"](COURSE, 501, description='<p>Read chapter 5.<img src="/courses/1/files/9/preview"></p>')
+    assert "Could not confirm" in result and "description" in result
+
+
+@pytest.mark.asyncio
+async def test_rejection_shows_canvas_reason_without_the_access_code(tools, canvas):
+    from canvas_mcp.core.write_outcome import RequestFailure, WriteOutcome
+
+    body = {"errors": {"access_code": [f"bad code {SECRET}"]}}
+    canvas.fail["put"] = RequestFailure(f"HTTP error: 422, Details: {body}", WriteOutcome.REJECTED)
+    result = await tools["update_quiz"](COURSE, 501, access_code=SECRET)
+    assert "bad code" in result and SECRET not in result and "UNTRUSTED CANVAS CONTENT" in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method, call", [
+    ("post", lambda t: t["create_quiz"](COURSE, "New quiz")),
+    ("put", lambda t: t["update_quiz"](COURSE, 501, title="x")),
+])
+async def test_unknown_outcome_says_it_may_have_been_saved(tools, canvas, method, call):
+    from canvas_mcp.core.write_outcome import RequestFailure, WriteOutcome
+
+    canvas.fail[method] = RequestFailure("HTTP error: 502, Text: bad gateway", WriteOutcome.MAY_HAVE_WRITTEN)
+    result = await call(tools)
+    assert "may have been saved" in result and not result.startswith("Error")
