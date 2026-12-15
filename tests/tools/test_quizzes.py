@@ -4,7 +4,8 @@ Canvas behaviour the fake below models, from the Quizzes API docs and the
 canvas-lms source:
 POST/PUT bodies are ``{"quiz": {...}}``; ``unpublishable`` is false once
 students have submitted; the quiz record has NO ``updated_at`` and no
-unsaved-changes flag (checked live 2026-12-14); a deleted quiz reads back as 404; ``hide_results``
+unsaved-changes flag (checked live 2026-12-14); a deleted quiz still answers GET and
+only drops out of the course's quiz list (checked live 2026-12-14); ``hide_results``
 "never" is stored as null. The fake records every request so tests can assert
 what was and was not sent, independently of the tool's own output.
 """
@@ -88,6 +89,7 @@ class FakeCanvas:
         self.questions = questions or {}
         self.requests: list[tuple[str, str, Any]] = []
         self.next_id = 700
+        self.deleted: set[int] = set()
         self.ignore_fields: set[str] = set()
         self.fail: dict[str, Any] = {}
 
@@ -124,7 +126,7 @@ class FakeCanvas:
             quiz["version_number"] += 1
             return copy.deepcopy(quiz)
         if method == "delete":
-            del self.quizzes[quiz_id]
+            self.deleted.add(quiz_id)
             return {"id": quiz_id}
         return {"error": f"unsupported {method}"}
 
@@ -142,7 +144,8 @@ class FakeCanvas:
             return copy.deepcopy(self.questions.get(int(match.group(1)), []))
         if endpoint == f"/courses/{COURSE}/quizzes":
             term = (params or {}).get("search_term", "").casefold()
-            return [copy.deepcopy(q) for q in self.quizzes.values() if term in q["title"].casefold()]
+            return [copy.deepcopy(q) for q in self.quizzes.values()
+                    if q["id"] not in self.deleted and term in q["title"].casefold()]
         return {"error": "HTTP error: 404"}
 
 
@@ -469,7 +472,7 @@ async def test_delete_is_two_step_and_verified(tools, canvas):
 
     done = await tools["delete_quiz_with_confirmation"](COURSE, 501, confirmation_token=token_from(preview))
     assert [r[:2] for r in canvas.writes()] == [("delete", f"/courses/{COURSE}/quizzes/501")]
-    assert "✅" in done and "no longer returns" in done
+    assert "✅" in done and "no longer lists" in done
 
 
 @pytest.mark.asyncio
@@ -500,7 +503,27 @@ async def test_delete_title_mismatch_aborts(tools, canvas):
 
 
 @pytest.mark.asyncio
-async def test_delete_not_confirmed_when_quiz_still_reads_back(tools, canvas):
+async def test_deleted_quiz_cannot_be_updated_or_deleted_again(tools, canvas):
+    canvas.deleted.add(501)  # GET still answers, the list does not show it
+    for result in (
+        await tools["update_quiz"](COURSE, 501, published=True),
+        await tools["delete_quiz_with_confirmation"](COURSE, 501),
+    ):
+        assert "has been deleted" in result and "token" not in result
+    assert canvas.writes() == []
+    assert "has been deleted" in await tools["list_quiz_questions"](COURSE, 501)
+
+
+@pytest.mark.asyncio
+async def test_writes_refused_when_the_quiz_list_cannot_be_read(tools, canvas):
+    canvas.fail["paginate"] = {"error": "HTTP error: 500"}
+    assert "Could not check" in await tools["update_quiz"](COURSE, 501, title="x")
+    assert "Could not check" in await tools["delete_quiz_with_confirmation"](COURSE, 501)
+    assert canvas.writes() == []
+
+
+@pytest.mark.asyncio
+async def test_delete_not_confirmed_when_quiz_is_still_listed(tools, canvas):
     preview = await tools["delete_quiz_with_confirmation"](COURSE, 501)
     canvas.fail["delete"] = {"id": 501}  # Canvas answers 200 but deletes nothing
     result = await tools["delete_quiz_with_confirmation"](COURSE, 501, confirmation_token=token_from(preview))

@@ -20,7 +20,10 @@ the canvas-lms source):
   ``practice_quiz`` or ``survey`` soft-deletes its linked assignment and
   destroys that assignment's gradebook submissions.
 - Deleting a quiz is a soft delete (restorable from the course's
-  ``/undelete`` page in Canvas); the linked assignment goes with it.
+  ``/undelete`` page in Canvas); the linked assignment goes with it. Canvas
+  still answers GET for a deleted quiz, with nothing marking it deleted
+  (checked live 2026-12-14), so only the course's quiz list shows whether a
+  quiz still exists.
 - ``notify_of_update`` defaults to true on edit and can notify students about
   the linked assignment. These tools always send false.
 
@@ -362,6 +365,25 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
             return f"Error fetching quiz {quiz_id}: {format_canvas_error(quiz['error'])}"
         return quiz
 
+    async def quiz_is_listed(course_id: str, quiz_id: str | int) -> bool | None:
+        """Whether the course still lists the quiz; None when the list failed."""
+        listed = await fetch_all_paginated_results(f"/courses/{course_id}/quizzes", {"per_page": 100})
+        if not isinstance(listed, list):
+            return None
+        return any(isinstance(q, dict) and str(q.get("id")) == str(int(quiz_id)) for q in listed)
+
+    async def missing_quiz_error(course_id: str, quiz_id: str | int) -> str | None:
+        """Refuse a write to a quiz that is deleted or can't be checked."""
+        listed = await quiz_is_listed(course_id, quiz_id)
+        if listed is None:
+            return "❌ Could not check that the quiz still exists in the course. Nothing was written. Retry."
+        if not listed:
+            return (
+                f"❌ Quiz {quiz_id} is not in the course's quiz list, so it has been deleted. Nothing was "
+                f"written. It can be restored from /courses/{course_id}/undelete in Canvas."
+            )
+        return None
+
     @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
     @validate_params
     async def list_quiz_questions(course_identifier: str | int, quiz_id: str | int) -> str:
@@ -395,6 +417,8 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
             f"Quiz {fence_untrusted_inline(quiz.get('title', ''), 'quiz title')} in {course_display}",
             *_quiz_summary(quiz),
             f"  settings_sha256: {_settings_sha256(quiz)}",
+            *(["  ⚠️  This quiz has been deleted: the course no longer lists it."]
+              if await quiz_is_listed(course_id, quiz_id) is False else []),
             *([f"  Note: {SNAPSHOT_RULE}"] if quiz.get("published") else []),
             "",
             f"{len(questions)} question(s):",
@@ -675,6 +699,8 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         current = await fetch_quiz(course_id, quiz_id)
         if isinstance(current, str):
             return current
+        if missing := await missing_quiz_error(course_id, quiz_id):
+            return missing
         settings_hash = _settings_sha256(current)
         if expect_settings_sha256 is not None and expect_settings_sha256.strip().lower() != settings_hash:
             return (
@@ -797,6 +823,9 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         if isinstance(quiz, str):
             return quiz
 
+        if missing := await missing_quiz_error(course_id, quiz_id):
+            return missing
+
         title = quiz.get("title", "")
         shown_title = fence_untrusted_inline(title, "quiz title")
         if require_title_match is not None and title != require_title_match:
@@ -835,18 +864,16 @@ def register_educator_quiz_tools(mcp: FastMCP) -> None:
         if isinstance(response, dict) and "error" in response:
             return f"Error deleting quiz {shown_title}: {format_canvas_error(response['error'])}"
 
-        after = await make_canvas_request("get", f"/courses/{course_id}/quizzes/{quiz_id}")
-        gone = isinstance(after, dict) and (
-            "error" in after and "404" in str(after["error"]) or after.get("workflow_state") == "deleted"
-        )
-        if not gone:
+        listed = await quiz_is_listed(course_id, quiz_id)
+        if listed is not False:
             return unconfirmed_write_warning(
                 "the quiz deletion", {"Course": course_display, "Quiz ID": quiz_id},
-                "Canvas accepted the request but the quiz still reads back. Check the course in Canvas.",
+                "Canvas accepted the request but the quiz list "
+                f"{'still shows the quiz' if listed else 'could not be read'}. Check the course in Canvas.",
             )
         return "\n".join([
             f"✅ Deleted quiz {shown_title} from {course_display}.",
             f"  Quiz ID: {quiz_id}",
             f"  Restorable from /courses/{course_id}/undelete in Canvas.",
-            "  Verified: Canvas no longer returns the quiz.",
+            "  Verified: the course no longer lists the quiz.",
         ])

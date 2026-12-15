@@ -641,7 +641,7 @@
           "description": "Token from the preview call; omit to preview"
         }
       ],
-      "returns": "Preview with question count, published state, submissions and linked assignment, then confirmation that Canvas no longer returns the quiz",
+      "returns": "Preview with question count, published state, submissions and linked assignment, then confirmation that the course no longer lists the quiz",
       "examples": [
         "Delete the draft quiz I made by mistake"
       ]

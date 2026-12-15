@@ -149,6 +149,9 @@ def _handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"manage_grades": True, "create_announcement": True})
     if last == "groups" and request.method == "GET":
         return httpx.Response(200, json=[_GROUP])
+    if last == "quizzes" and request.method == "GET":
+        # Quiz writes check the course still lists the quiz (deleted ones drop out).
+        return httpx.Response(200, json=[{"id": int(_dummy("quiz_id", {}))}, {"id": int(CLEAN)}])
     single = (request.method != "GET" or last.isdigit() or last in {"self", "front_page"}
               or parent == "pages")
     if not single:
